@@ -13,7 +13,13 @@ test "$("$CLI" guide list)" = "$EXPECTED"
 "$CLI" guide show git | cmp - "$ROOT/docs/git-integration.md"
 "$CLI" guide show upgrade | cmp - "$ROOT/docs/upgrade-guide.md"
 "$CLI" guide show changelog | cmp - "$ROOT/CHANGELOG.md"
-"$CLI" guide show upgrade | grep 'Current Release: 0.6.0' >/dev/null
+"$CLI" guide show upgrade | grep 'Unreleased Development: 0.7.0.dev4' >/dev/null
+"$CLI" guide show upgrade | grep 'Current Stable Release: 0.6.0' >/dev/null
 "$CLI" guide show upgrade | grep 'Project AGENTS.md Review' >/dev/null
+"$CLI" guide show planner | grep 'READY_FOR_PLANNER_CLOSE' >/dev/null
+"$CLI" guide show planner | grep 'planned activities complete; user validation pending' >/dev/null
+"$CLI" guide show worker | grep 'does not replace user validation' >/dev/null
+"$CLI" guide show upgrade | grep 'grants `milestone.create` and `milestone.close` to `planning` and `sm`' >/dev/null
+"$CLI" guide show planner | grep -- '--mode hybrid --duration 4h' >/dev/null
 
 echo "OK bundled agent guides"

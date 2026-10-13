@@ -81,7 +81,7 @@ if "$CLI" --db "$DB" cancel "$ROOT_JOB" --role sm --reason "Duplicate." >/dev/nu
   exit 1
 fi
 
-"$CLI" --db "$DB" claim "$UNRELATED_JOB" --role frontend --claimed-by cancel-test >/dev/null
+"$CLI" --db "$DB" claim "$UNRELATED_JOB" --role frontend --claimed-by frontend-cancel-test >/dev/null
 "$CLI" --db "$DB" finish "$UNRELATED_JOB" --role frontend --evidence "Independent work completed." >/dev/null
 if "$CLI" --db "$DB" cancel "$UNRELATED_JOB" --role sm --reason "Too late." >/dev/null 2>&1; then
   echo "ERROR: finished handoff was cancelled" >&2
@@ -93,7 +93,7 @@ FORCE_JOB="$("$CLI" --db "$DB" register \
   --role backend \
   --objective "Exercise emergency cancellation." \
   --exit-criteria "An authorized force cancellation is audited." | awk '{print $1}')"
-"$CLI" --db "$DB" claim "$FORCE_JOB" --role backend --claimed-by disconnected-agent >/dev/null
+"$CLI" --db "$DB" claim "$FORCE_JOB" --role backend --claimed-by cancel-test >/dev/null
 "$CLI" --db "$DB" cancel "$FORCE_JOB" --role sm --reason "Claimant disconnected." --force | grep "Cancelled $FORCE_JOB" >/dev/null
 "$CLI" --db "$DB" events "$FORCE_JOB" | awk -F '\t' '$2 == "cancellation_forced" { found=1 } END { exit !found }'
 

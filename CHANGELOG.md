@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- 0.7.0.dev4/schema 19 adds CR-ID-scoped body grants for revision handoffs without granting general control-directory writes or modifying earlier migrations.
+- Added authorized, audited `handoff declare-writes` for pending legacy contracts; missing declarations block new claims, while explicit empty declarations remain read-only and existing claims can report.
+- Fixed reviewer identity fallback on every reviewer-action call and added identity checks to author submit/resubmit. New review claims respect stop/deadline; late claimed decisions and release remain allowed.
+- Prevented endpoint termination during active execution reservations. Upgrade preflight now rehearses migration in memory, reports reservations without tokens, and refuses readiness on conflicts; migration apply rejects active reservations.
+
+- 0.7.0.dev3/schema 18 supersedes multiple agents per role with one responsible agent per project role and one role per agent; conflicting legacy live/routing identities fail migration without deletion or merging.
+- Added `role boundary-set/list`, non-overlapping declared write prefixes, and repeatable `--write-path` on `register` and `cr create-handoff`; claim rechecks the declared boundary. Historical write grants remain empty.
+- Added cooperative `agent execution-acquire/release/list` with one non-expiring slot per role, matching tokens on execution transitions, retained generations, and operator-confirmed release after drain. This does not start/stop CLI processes or sandbox filesystem writes.
+
+- Added schema migration v17 with explicit `milestone` and `hybrid` execution modes while preserving schema-v16 milestones and controls.
+- Added atomic hybrid milestone creation with `--mode hybrid --duration <duration>` so the milestone and finite global deadline start together.
+- Enforced active global deadlines for hybrid `next`, `watch`, claim, notification, and closure paths; deadline-first leaves the milestone open until explicit extension or restart.
+- Preserved milestone-only operation with renewable finite shift leases and time-only operation through the existing shift workflow.
+- Added schema migration v16 with one open project milestone, required milestone-handoff links, milestone audit events, and `milestone.create`/`milestone.close` permissions seeded to `planning` and `sm`.
+- Added `milestone create/list/show/status/close` and `register --milestone`, including read-only closure diagnosis and explicit blocker reporting.
+- Required a finite active global or target-role shift before milestone-linked work appears through `next`, can be claimed, or accepts a successful peer-notification record, while preserving unlinked handoff behavior.
+- Made authorized milestone closure require evidence and explicit `--end-shift all`, committing milestone completion and the global stop atomically without treating shift expiry as milestone completion.
+- Exposed mechanical readiness as `READY_FOR_PLANNER_CLOSE` and documented the planner LLM decision boundary: close when registered planned activities are complete while keeping user validation and release approval separate.
+- Added milestone audit and summary output to `baton-report` and synchronized worker, planner, bootstrap, upgrade, schema, and project setup guidance.
+
 ## v0.6.0
 
 - Added schema migration v15 with ordered many-to-one completion outcome CR links while preserving `handoff_jobs.outcome_cr_id` as the first-link compatibility projection.

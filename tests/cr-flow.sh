@@ -8,6 +8,7 @@ DB="$TMP/baton.sqlite3"
 CR_DIR="$TMP/change-requests"
 
 "$CLI" --db "$DB" init >/dev/null
+"$CLI" --db "$DB" role boundary-set planning --agent-id planning-main --scope "Planning and CR bodies" >/dev/null
 "$CLI" --db "$DB" role permission-list sm | grep "cr.review" >/dev/null
 "$CLI" --db "$DB" role permission-list sm | grep "cr.admin" >/dev/null
 "$CLI" --db "$DB" role permission-add architecture cr.review >/dev/null
@@ -266,7 +267,7 @@ REPLACEMENT_JOB="$("$CLI" --db "$DB" cr create-handoff "$REPLACEMENT_CR_ID" \
 "$CLI" --db "$DB" cancel "$RETIRED_JOB" --role sm \
   --reason "Replace the invalid implementation route." >/dev/null
 "$CLI" --db "$DB" claim "$REPLACEMENT_JOB" --role frontend \
-  --claimed-by replacement-frontend >/dev/null
+  --claimed-by frontend-main >/dev/null
 "$CLI" --db "$DB" finish "$REPLACEMENT_JOB" --role frontend \
   --evidence "Replacement implementation completed." >/dev/null
 if "$CLI" --db "$DB" cr mark-implemented "$REPLACEMENT_CR_ID" --role sm \

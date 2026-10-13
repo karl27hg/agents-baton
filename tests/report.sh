@@ -68,7 +68,11 @@ import sys
 with sqlite3.connect(sys.argv[1]) as source, sqlite3.connect(sys.argv[2]) as target:
     source.backup(target)
 with sqlite3.connect(sys.argv[2]) as con:
-    con.execute("delete from schema_migrations where version in (7, 8, 9, 10, 11, 12, 13, 14, 15)")
+    con.execute("drop table if exists handoff_cr_body_grants")
+    con.execute("drop table if exists role_executions")
+    con.execute("drop table if exists role_boundaries")
+    con.execute("drop table if exists handoff_write_paths")
+    con.execute("delete from schema_migrations where version in (7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19)")
     con.execute("drop table notification_observations")
     con.execute("drop table handoff_outcome_crs")
     con.execute("drop table handoff_notifications")

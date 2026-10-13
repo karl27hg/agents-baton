@@ -19,7 +19,7 @@ init_git_project() {
   if [[ -n "$policy" ]]; then
     {
       printf '[baton]\n'
-      printf 'required_version = ">=0.6.0.dev0,<0.7"\n\n'
+      printf 'required_version = ">=0.6.0.dev0,<0.8"\n\n'
       printf '[vcs]\n'
       printf 'provider = "git"\n'
       if [[ "$policy" != "default" ]]; then

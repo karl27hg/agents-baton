@@ -13,6 +13,7 @@ Baton은 같은 저장소에서 작업하는 Codex app의 role agent들이 다�
 - Markdown 본문과 SQLite 상태를 결합한 CR(change request) 심사
 - role별 권한과 안정적인 agent profile 관리
 - 제한된 wait, shift, stop/resume 제어
+- 선택적인 milestone 완료 경계와 유한 shift 결합
 - 감사 이력과 요약 보고서 조회
 
 SQLite가 workflow 상태의 기준이며 agent는 DB를 직접 수정하지 않고 `bin/baton`을 사용해야 합니다. CR의 구체적인 본문은 Markdown이 기준이고, Baton은 해당 파일의 frontmatter 상태를 DB와 동기화하며 제출·승인 본문 hash를 검증합니다.
@@ -21,8 +22,11 @@ SQLite가 workflow 상태의 기준이며 agent는 DB를 직접 수정하지 않
 
 - Python 3.10 이상과 표준 라이브러리 `sqlite3`
 - `.baton/` 상태 디렉터리를 만들 수 있는 로컬 파일 시스템
-- macOS 또는 Linux 권장
-- Windows는 현재 테스트하지 않음
+- macOS와 Linux가 기본 대상이며 현재 자동 테스트는 macOS와 Python 3.12에서 수행
+- WSL2는 Linux 호환 환경으로 사용 가능할 것으로 예상하지만 아직 자동 테스트 대상은 아님
+- WSL2에서는 프로젝트와 `.baton/baton.sqlite3`를 `~/projects` 같은 Linux 파일 시스템에 두고 `/mnt/c`, 네트워크 공유 및 호스트 동기화 폴더는 active SQLite DB 경로로 사용하지 않음
+- Windows 네이티브와 WSL1은 현재 테스트 및 지원 대상이 아니므로 Windows 호스트에서는 WSL2 권장
+- 기타 Unix 계열은 Python 3.10 이상과 SQLite가 있으면 동작할 수 있지만 release 검증 대상은 아님
 - 런타임용 외부 Python 패키지는 필요하지 않음
 
 `pipx`는 Baton을 사용자 명령으로 설치할 때만 사용하는 선택 도구이며 런타임 의존성이 아닙니다.
@@ -249,6 +253,35 @@ Planning agent는 병렬 handoff를 등록하기 전에 [Planner prompt](docs/pl
 
 worker 결과를 planner가 다시 통합·검토해야 하면 모든 필수 worker job을 `--depends-on`으로 연결한 planning handoff를 마지막에 등록합니다. 이 작업은 최초 planner 개인이 아니라 planning role queue로 돌아가므로 다른 planner도 수행할 수 있도록 계약과 판단 근거를 완결되게 기록해야 합니다. planner/SM이 CR 심사와 handoff를 겸하면 `baton watch --role planning --timeout 900`으로 CR을 우선 확인한 뒤 handoff를 확인하고, shift가 활성인 동안 처리 후 다시 `watch`로 진입합니다.
 
+### Milestone과 유한 Shift
+
+Schema v17에서는 프로젝트에 동시에 하나의 open milestone을 둘 수 있고 `milestone`과 `hybrid` 실행 mode를 구분합니다. Milestone은 선택 사항이며 기존 handoff는 자동으로 연결되지 않습니다. 모든 연결 작업은 agent의 무제한 실행을 막기 위해 유한한 운영 shift 안에서만 `next`, `claim`, 성공 notification 대상이 됩니다. 기본 `planning`과 `sm` role에는 milestone 생성·종료 권한이 있습니다.
+
+```bash
+baton milestone create --title "M4 planned activities" --role planning
+baton shift start --all
+baton register ... --milestone MS-YYYY-MM-DD-001
+baton milestone close MS-YYYY-MM-DD-001 --check
+baton milestone close MS-YYYY-MM-DD-001 \
+  --role planning \
+  --evidence "All registered planned activities and required checks completed." \
+  --end-shift all
+```
+
+기본 `milestone` mode에는 프로젝트 hard deadline이 없고 유한 shift는 운영 lease로 동작합니다. Shift가 만료되면 milestone은 open인 채 새 실행만 일시 정지됩니다. 시간과 milestone을 함께 종료 조건으로 사용하려면 다음처럼 milestone 생성과 global shift 시작을 같은 transaction에서 처리합니다.
+
+```bash
+baton milestone create \
+  --title "M4 planned activities" \
+  --role planning \
+  --mode hybrid \
+  --duration 4h
+```
+
+Time-only 실행은 활성 milestone 없이 기존 `shift start`를 사용합니다. Hybrid에서는 승인된 milestone close가 먼저면 남은 시간을 즉시 종료하고, global deadline이 먼저면 milestone을 open으로 둔 채 close와 새 실행을 막습니다. 다시 판단하려면 권한 있는 운영자가 `shift extend --all` 또는 `shift start --all`을 명시적으로 수행해야 합니다.
+
+빈 queue는 milestone 완료가 아닙니다. Agent는 활성 shift 동안 등록된 범위만 수행하고 임의의 테스트, cleanup 또는 개선을 만들지 않습니다. `close --check`는 상태를 바꾸지 않고 미완료/cancelled handoff, pending Gate, unresolved failure review, 미구현 implementation CR과 해결되지 않은 blocking outcome을 보고합니다. `READY_FOR_PLANNER_CLOSE`가 표시되면 planner LLM은 등록된 계획, handoff evidence, CR, Gate와 통합 commit을 검토해 계획한 활동이 모두 끝났는지 판단합니다. 완료했다면 남은 시간을 채우지 말고 즉시 close해 shift를 종료합니다. 이 종료는 계획 활동의 완료이며 사용자의 최종 검수나 배포 승인을 대신하지 않습니다. 이미 claim된 작업의 늦은 완료 보고는 보존되지만 자동 연장이나 milestone 자동 완료를 발생시키지 않습니다.
+
 Baton은 agent가 최종 응답을 보낸 뒤 새로운 Codex 턴을 스스로 만들 수 없습니다. 지속 순환하려면 agent가 shift가 활성인 동안 최종 응답으로 작업을 끝내지 않고 같은 턴에서 bounded `watch`를 반복해야 합니다.
 
 ```bash
@@ -340,7 +373,7 @@ Baton은 기본적으로 Git에 의존하지 않습니다. Git commit provenance
 
 ```toml
 [baton]
-required_version = ">=0.6.0.dev0,<0.7"
+required_version = ">=0.6.0.dev0,<0.8"
 
 [vcs]
 provider = "git"
@@ -544,3 +577,18 @@ Summary에는 handoff lifecycle, 구조화된 완료 결과, blocking 결과, CR
 ## 라이선스
 
 Baton은 Apache License 2.0으로 배포됩니다. [LICENSE](LICENSE)와 [NOTICE](NOTICE)를 확인하십시오.
+
+## 0.7.0.dev4 역할 책임 경계
+
+프로젝트마다 role 하나는 책임 agent 하나에 연결되고 agent 하나도 role 하나만 담당한다. 기존 같은 role의 복수 agent/multi-role 계약을 대체한다. 병렬 작업은 수정 경로가 겹치지 않는 별도 role과 명시적 handoff로 구분한다. `role boundary-set/list`, `register --write-path`, `cr create-handoff --write-path` 및 `agent execution-acquire/release/list`를 제공한다. 상세 계약과 예시는 영어 README의 Single Responsible Agent 절을 따른다.
+
+쓰기 경로 겹침과 scope 밖 handoff 등록/claim은 DB 단계에서 거부한다. 파일시스템 sandbox나 OS process 차단은 구현하지 않았다. 실행 점유는 같은 authoritative DB를 사용하는 협력적 호출의 중복 점유/오래된 token을 막으며, endpoint 등록 자체가 실행을 막지는 않는다. 실제 기기별 실행기와 gateway는 미구현이다. 기존 복수 agent 충돌 데이터는 schema 18 migration을 안전하게 거부하며 자동 삭제/병합하지 않는다.
+
+Schema 19는 CR 본문 전용 revision 권한과 과거 미선언 작업의 명시적 재선언 절차를 추가한다.
+`handoff show`의 `write_declaration`을 확인하고 `legacy_undeclared`이면 권한 있는 담당자가
+`handoff declare-writes --write-path ...`, `--read-only` 또는 현재 revision의 `--cr-body CR-...`로
+검토 사유와 계약을 기록해야 새 claim을 할 수 있다. 진행 중·완료 작업의 계약은 변경하지 않는다.
+새 CR 심사 claim은 stop/shift 만료를 준수하며 기존 claim의 늦은 보고와 release는 허용한다.
+실행 점유 중 endpoint 종료·교체와 migration은 거부한다. Preflight는 메모리 복사본 migration 검사와
+점유·충돌 검사까지 통과해야 READY다. 상세 절차는 [영문 업그레이드 가이드](docs/upgrade-guide.md)를 따른다.
+자동 위임 및 상위·하위 프로젝트 server/client 관리는 후속 설계이며 아직 제공되는 기능이 아니다.

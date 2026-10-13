@@ -44,7 +44,7 @@ JOB2="$("$CLI" --db "$DB" register \
   --role frontend \
   --objective "Verify new claims are blocked after shift expiry." \
   --exit-criteria "Claim fails until the shift is extended." | awk '{print $1}')"
-if "$CLI" --db "$DB" claim "$JOB2" --role frontend --claimed-by shift-b >/dev/null 2>&1; then
+if "$CLI" --db "$DB" claim "$JOB2" --role frontend --claimed-by shift-a >/dev/null 2>&1; then
   echo "ERROR: claim after shift expiry unexpectedly succeeded" >&2
   exit 1
 fi
@@ -66,7 +66,7 @@ if [[ "$WAIT_STATUS" -ne 3 ]]; then
 fi
 
 "$CLI" --db "$DB" shift extend --role frontend --duration 1m | grep "active" >/dev/null
-"$CLI" --db "$DB" claim "$JOB2" --role frontend --claimed-by shift-b >/dev/null
+"$CLI" --db "$DB" claim "$JOB2" --role frontend --claimed-by shift-a >/dev/null
 
 "$CLI" --db "$DB" shift start --role qa --duration 1m >/dev/null
 "$CLI" --db "$DB" stop --role qa --reason "manual stop while shift active" >/dev/null

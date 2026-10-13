@@ -1,0 +1,110 @@
+# Development Documentation
+
+This directory contains version-controlled design material for Baton changes that are not yet
+part of the released product contract.
+
+## Boundary
+
+- `docs/development/plans/` contains proposed implementation plans and unresolved policy decisions.
+- Future architecture decisions should use `docs/development/decisions/`.
+- Development documents are committed and pushed to the remote repository for review and history.
+- They are not bundled in the installed `agents_baton` package and are not available through
+  `baton guide show`.
+- GitHub source archives include them because they are tracked source files.
+
+Released behavior belongs in `README.md`, CLI help, the canonical operating documents under
+`docs/`, and the version-matched guides under `src/agents_baton/guides/`. Those documents must not
+describe a proposed command or schema as available before implementation.
+
+Project-local databases, credentials, temporary investigation output, and uncommitted operational
+feedback belong under `.baton/` or another ignored local path, not in this directory.
+
+## Document Index
+
+Read development documents in this order when changing execution policy:
+
+| Order | Document | Status | Purpose |
+| --- | --- | --- | --- |
+| 1 | [`decisions/execution-boundary-modes.ko.md`](decisions/execution-boundary-modes.ko.md) | Accepted | Policy authority for time-only, milestone-only, hybrid, late reports, and deadline-first behavior; also lists deferred decisions. |
+| 2 | [`plans/milestone-and-shift-execution-policy.ko.md`](plans/milestone-and-shift-execution-policy.ko.md) | Implemented | Schema 16 milestone and finite-shift foundation. |
+| 3 | [`plans/execution-boundary-modes-v17.ko.md`](plans/execution-boundary-modes-v17.ko.md) | Implemented | Schema 17 implementation stages, migration, tests, and documentation-gap result. |
+
+The decision record is the policy authority. Plans describe how one version implements that policy.
+Released README, CLI help, schema documentation, and bundled guides remain the authority for an
+installed version.
+
+## Plan Status
+
+Every plan must identify its status near the top using one of these values:
+
+```text
+Draft -> Accepted -> Implementing -> Implemented
+                          \-> Superseded
+```
+
+- `Draft`: under discussion; implementation must not begin from unresolved requirements.
+- `Accepted`: policy and scope are approved for implementation.
+- `Implementing`: code, migration, tests, and release documentation are in progress.
+- `Implemented`: the plan records the released version and commit or pull request.
+- `Superseded`: replaced or abandoned, with a link to the replacement or decision.
+
+Before a release, promote implemented behavior into the release documentation, update the plan
+status and implementation references, and run the mandatory documentation-gap review from
+`docs/release-process.md`.
+
+## Multi-device Execution Review (2026-10-05)
+
+- [`decisions/multi-device-execution-review.ko.md`](decisions/multi-device-execution-review.ko.md): superseded preservation review; original evidence is retained. The subsequent user-approved single-agent policy is authoritative.
+- [`plans/minimal-multi-device-executor.ko.md`](plans/minimal-multi-device-executor.ko.md): draft local-authority and per-device executor design, optional relay, evidence verification, fencing, and recovery. The single-agent responsibility policy is now approved and locally implemented; executor/gateway details remain draft.
+
+Read these after the execution-boundary decision and schema 16/17 plans. Existing source changes and unresolved host adapter/scheduler decisions are preserved.
+
+## Current Single-Agent Role Policy (2026-10-05)
+
+1. [`decisions/single-agent-role-boundaries.ko.md`](decisions/single-agent-role-boundaries.ko.md): Accepted; user-approved replacement of the previous multiple-agent-per-role contract, explicit write declarations, and implementation limitations.
+2. [`plans/single-agent-role-boundaries-v18.ko.md`](plans/single-agent-role-boundaries-v18.ko.md): Implemented locally, unreleased; schema 18 code and isolated verification scope. A published commit/tag reference remains required before release.
+3. [`plans/minimal-multi-device-executor.ko.md`](plans/minimal-multi-device-executor.ko.md): remaining draft executor/authority/relay design; follow the above policy for identity and role boundaries.
+
+The earlier statement that the multiple-agent product contract is preserved is superseded by this decision. Operational DB migration, credentials, real session control and publication are outside the implementation approval.
+
+## Delegation Milestones (2026-10-07)
+
+[`plans/delegation-milestones.ko.md`](plans/delegation-milestones.ko.md) is the next development
+roadmap. Read it after the schema 17/18 decisions and implementation records. It records the
+read-only review findings, outstanding decisions, ordered milestones, and completion evidence:
+
+```text
+BATON-DEV-M0 reviewed baseline
+ -> BATON-DEV-M1 identity/shift/endpoint corrections
+ -> BATON-DEV-M2 write contracts, migration preparation, and guide alignment
+ -> BATON-DEV-M3 host capability and direct-user authorization contract
+ -> BATON-DEV-M4 opt-in single-device dispatch and completion verification
+ -> BATON-DEV-M5 later multi-device executor integration
+```
+
+These are planning identifiers, not milestones registered in an operational Baton database.
+The `BATON-DEV-` prefix distinguishes this roadmap from other projects and CLI examples.
+The roadmap distinguishes inherited test reports from directly verified results. Future adapter,
+receipt, gateway, and scheduler details remain proposed until their decision records are accepted.
+
+[`plans/manager-client-architecture.ko.md`](plans/manager-client-architecture.ko.md) is a draft
+responsibility split for that roadmap. It proposes a host adapter without a mandatory new server
+for the first Mac integration, and a later authority gateway for multi-device clients. Service
+deployment and authorization contracts remain undecided; this is not released functionality.
+
+[`decisions/delegation-safety-contracts.ko.md`](decisions/delegation-safety-contracts.ko.md)
+records the accepted D1/D2 contracts, endpoint drain policy, upgrade rehearsal/reservation
+checks and required reservations for a future automatic adapter. Local dev4/schema 19 work
+implements the safety changes only; server/client parent-project management remains a draft.
+Follow the roadmap's current results for directly executed isolated checks, not inherited reports.
+
+## Reproducible Verification Examples
+
+[`verification/two-client-example.ko.md`](verification/two-client-example.ko.md) records the
+two-local-client example, commands, directly observed results, and remaining multi-device gaps.
+Run `python3 examples/two-clients.py` from the source checkout. It uses two child processes and
+one disposable authority DB; it is not a network gateway or a real two-device validation.
+
+[`verification/dev4-checkpoint.ko.md`](verification/dev4-checkpoint.ko.md) summarizes the
+local dev4 checkpoint scope, excluded operational material, and the 2026-10-13 isolated
+37-suite regression result. It is not a release or a deployment record.

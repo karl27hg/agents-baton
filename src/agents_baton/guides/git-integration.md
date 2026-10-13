@@ -10,7 +10,7 @@ Create `baton.toml` in the Baton control root, beside the `.baton/` directory:
 
 ```toml
 [baton]
-required_version = ">=0.6.0.dev0,<0.7"
+required_version = ">=0.6.0.dev0,<0.8"
 
 [vcs]
 provider = "git"

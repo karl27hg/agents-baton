@@ -129,7 +129,24 @@ baton-report summary
 
 Normal workflow commands do not migrate schemas automatically. A `database migration required` error is an operator action: keep workers stopped, run `baton migrate`, verify with `baton migrate --check`, and then resume the intended scopes.
 
-### Schema v15 Upgrade Notice
+### Schema v17 Development Upgrade Notice
+
+Baton `0.7.0.dev4` uses schema v19. Schema v18 adds single-agent role boundaries and cooperative execution reservations; conflicting live/routing identities are rejected without merging. Schema v16 added optional milestone records, required milestone-handoff links, milestone audit events, and `milestone.create`/`milestone.close`. Schema v17 adds `milestone` and `hybrid` execution modes. Migration preserves custom role grants, every existing workflow row, and existing shift controls; schema-v16 milestones become conservative `milestone` mode.
+
+Before replacing an executable used by active projects, complete `upgrade preflight` with the old compatible version. After installing this development build in an isolated environment, migrate each test project separately:
+
+```bash
+baton guide show upgrade
+baton migrate
+baton migrate --check
+baton project info
+baton role permission-list planning
+baton role permission-list sm
+```
+
+Review project `AGENTS.md` before resuming. Record whether execution is time-only, milestone-only, or hybrid. Milestone-linked work always requires a finite operational shift. Hybrid creation uses `milestone create --mode hybrid --duration <duration>` and requires an active global deadline for claims and closure. Require explicit `register --milestone` links, read-only `milestone close --check`, and authorized closure with `--end-shift all`. State that `READY_FOR_PLANNER_CLOSE` asks the planner LLM to judge whether the registered planned activities are complete, and that this operational closure does not replace user validation or release approval. Existing projects that do not use milestones retain unlinked handoff behavior. Do not run this development migration against a project that must still be opened by Baton 0.6.0 or the schema-v16 development build; older Baton correctly rejects schema v19 as newer.
+
+### Schema v15 Stable Upgrade Notice
 
 Installing a shared pipx executable does not modify any project database. Baton `v0.6.0` uses schema v15. Each existing project owns its own database and must be checked separately from that project's root. RC8 or RC9 schema v14 projects require migration 15 before workflow commands resume. The additive migration preserves notification and workflow rows, converts each existing non-null `outcome_cr_id` into the first ordered outcome link, and adds bounded notification observations. It does not infer additional CR links or receiver-side execution results.
 
@@ -183,3 +200,48 @@ Require planner/SM roles that receive both CR reviews and handoffs to use `watch
 Project `AGENTS.md` should require these guides and define the assigned role. If a command, version, path, migration plan, or authority decision is unclear, stop and ask the user or SM instead of guessing.
 
 After every Baton version change, the SM or project owner must read `baton guide show upgrade` and every newer entry from `baton guide show changelog`, compare the required actions with the project `AGENTS.md`, and update project instructions when commands or agent behavior changed. Baton reports this action after migration but never edits `AGENTS.md` automatically.
+
+## Single Responsible Agent and Declared Write Boundaries (0.7.0.dev4)
+
+A project role has exactly one responsible agent identity, and one agent identity belongs to one role. This supersedes the earlier multiple-agent-per-role and multi-role-agent policy. Roles remain task-scope and permission boundaries. For parallel independent work, define distinct roles with non-overlapping declared write paths and explicit handoffs; serialize shared integration ownership. Workstreams may label domains handled by the same responsible agent, but cannot select additional agents within its role.
+
+Configure the contract before assigning source modifications:
+
+```bash
+baton role boundary-set backend --agent-id backend-main \
+  --scope "Backend implementation; UI and shared integration are excluded" \
+  --write-path src/backend
+baton role boundary-list
+baton register --title "Implement backend change" --role backend \
+  --objective "Implement the approved API change" \
+  --exit-criteria "Required checks and revision evidence are recorded" \
+  --write-path src/backend/api.py
+```
+
+`boundary-set` never replaces another responsible identity. Without explicit configuration, the first successful session registration, workstream registration, claim, or review decision binds the role to its agent, with no declared write paths. Role-only claim/report calls resolve to the bound owner when no explicit identity or identity file is supplied. Prefer explicit `BATON_AGENT_ID`. Blank scopes, traversal, absolute paths, globs, protected control paths, and write prefixes overlapping another role are rejected. Prefix comparison conservatively uses NFC Unicode normalization and case folding to reject case aliases on macOS; this may also reject case-distinct Linux paths. Empty write paths declare read-only work. `cr create-handoff --write-path` uses the same write declaration contract. Registration checks the paths against the role boundary and claim rechecks them after policy changes. Historical handoffs without a declaration are `legacy_undeclared` and cannot be newly claimed until authorized `handoff declare-writes` review. Explicit empty declarations are `read_only`; no historical grant is inferred. Boundaries cannot change while the role owns active work or an execution reservation.
+
+These are hard checks on Baton metadata/transitions, not a filesystem sandbox. Baton cannot prevent shell commands, symlink aliases, direct database edits, or an independently running CLI from writing files. Protected control-path rejection only rejects delegation declarations. `scope` is an operator-readable task contract, not semantic verification or a read-access control. Actual file protection requires an executor with isolated workspaces and OS-enforced access; that executor is not implemented here.
+
+For cooperative multi-device execution, reserve a role slot before starting its CLI process:
+
+```bash
+baton agent execution-acquire --role backend --agent-id backend-main \
+  --device-id mac-mini --session-id cli-session-1 --process-id process-instance-1
+# Keep the returned token. Supply it before the subcommand, or via BATON_EXECUTION_TOKEN.
+baton --execution-token <token> claim HO-... --role backend --claimed-by backend-main
+baton --execution-token <token> finish HO-... --role backend --evidence "Required evidence"
+# After work is drained and an operator verifies the old process stopped:
+baton agent execution-release --role backend --token <token> \
+  --stopped-evidence "Old process stop verified"
+baton agent execution-list
+```
+
+Only one active slot per role can commit in the same authoritative project DB. Tokens fence claim, finish/fail/cancel acknowledgement, CR review ownership/decisions, session registration and workstream additions while a slot is active. Notification delivery records do not execute receiver work and do not require its token. Release rejects active handoffs/reviews and requires a matching token plus operator stop evidence. The slot never expires or automatically transfers; a later acquisition increments generation. Session/thread metadata and process/device identifiers are declarations, not OS liveness checks. A token is a cooperative reservation identifier, not authentication. Direct callers without a slot retain local operation, so this is not a guarantee that all CLI processes participate. A real cross-device adapter must use one authority and this reservation protocol; separate DB copies cannot coordinate.
+
+Restart/resume/device movement preserves `agent_id`, changes runtime process/device/session metadata as appropriate, and requires reconciliation and old-process stop before releasing/reacquiring. Both endpoint replacement and `agent session-end` are rejected while a reservation is active, even with its token; release first. Updating the same endpoint requires the matching token. There is no process-kill, expiry takeover, agent transfer, gateway, scheduler, or Codex invocation in this implementation.
+
+Migration 18 preserves unambiguous live identities and adds boundaries with empty write grants. Multiple identities in one role, or one identity in multiple roles, across active endpoints, workstream registrations, active handoffs or submitted review claims cause migration to fail transactionally with a conflict report. Nothing is deleted or merged. Keep the previous compatible Baton to drain/review conflicting project data; no automatic repair or direct DB editing is prescribed.
+
+## Delegation Safety (0.7.0.dev4)
+
+Schema 19 adds CR-body-only revision grants and distinguishes legacy undeclared handoffs from explicit read-only work. New CR review claims respect global/role stop and shift expiry; already-claimed decisions and release remain possible afterward. Reviewer and author submit/resubmit commands honor explicit identity, environment/file identity, then bound-owner fallback. Endpoint termination is blocked during an active execution reservation. Upgrade preflight rehearses migrations in memory and reports reservations and conflicts without leaking tokens. Read the [upgrade guide](upgrade-guide.md) before migrating or revising project `AGENTS.md`. Automatic delegation, parent/child project management, and a server/gateway remain development plans, not available features.

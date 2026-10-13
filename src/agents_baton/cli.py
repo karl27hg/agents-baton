@@ -21,6 +21,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from agents_baton import __version__
+from agents_baton import boundaries
 
 
 DEFAULT_ROLES = (
@@ -81,6 +82,10 @@ WORKSPACE_PERMISSIONS = {
 NOTIFICATION_PERMISSIONS = {
     "notification.observe",
 }
+MILESTONE_PERMISSIONS = {
+    "milestone.close",
+    "milestone.create",
+}
 FAILURE_REVIEW_PERMISSIONS = {
     "handoff.register",
     "cr.review",
@@ -95,6 +100,7 @@ KNOWN_PERMISSIONS = (
     | GATE_PERMISSIONS
     | WORKSPACE_PERMISSIONS
     | NOTIFICATION_PERMISSIONS
+    | MILESTONE_PERMISSIONS
 )
 COMPLETION_OUTCOMES = {
     "unspecified",
@@ -115,7 +121,7 @@ NOTIFICATION_OBSERVATION_REASON_CLASSES = {
     "timeout",
     "unknown",
 }
-LATEST_SCHEMA_VERSION = 15
+LATEST_SCHEMA_VERSION = 19
 PROJECT_FORMAT_VERSION = 1
 PROJECT_MARKER_NAME = "project.json"
 PROJECT_CONFIG_NAME = "baton.toml"
@@ -355,6 +361,11 @@ def claimed_by_value(args: argparse.Namespace, role: str) -> str:
     return stored or role
 
 
+
+def responsible_agent_value(con: sqlite3.Connection, args: argparse.Namespace, role: str) -> str:
+    explicit = getattr(args, "claimed_by", "") or getattr(args, "agent_id", "")
+    return explicit.strip() or read_agent_id(args) or boundaries.owner_agent(con, role)
+
 def agent_id_value(args: argparse.Namespace, option_name: str = "agent_id") -> str:
     explicit = getattr(args, option_name, "") or ""
     agent_id = explicit.strip() or read_agent_id(args)
@@ -394,7 +405,9 @@ def require_workstream_assignment(
     agent_id: str,
     role: str,
     workstream: str | None,
+    *, execution: bool = True,
 ) -> None:
+    boundaries.require_owner(con, role, agent_id, execution=execution)
     if not workstream:
         return
     if not agent_has_workstream(con, agent_id, role, workstream):
@@ -1200,6 +1213,89 @@ def migration_v15_outcome_links_and_notification_observations(
         )
 
 
+def migration_v16_milestone_shift_boundaries(con: sqlite3.Connection) -> None:
+    execute_sql_script(
+        con,
+        """
+        create table if not exists milestones (
+          milestone_id text primary key,
+          title text not null,
+          status text not null check (status in ('open', 'completed')),
+          created_by_role text not null references roles(role_id),
+          completion_evidence text,
+          completed_by_role text references roles(role_id),
+          created_at text not null,
+          completed_at text
+        );
+
+        create unique index if not exists idx_milestones_single_open
+          on milestones(status) where status = 'open';
+
+        create table if not exists milestone_handoffs (
+          milestone_id text not null references milestones(milestone_id) on delete cascade,
+          job_id text not null unique references handoff_jobs(job_id) on delete cascade,
+          required integer not null default 1 check (required = 1),
+          position integer not null check (position > 0),
+          created_at text not null,
+          primary key (milestone_id, job_id),
+          unique (milestone_id, position)
+        );
+
+        create index if not exists idx_milestone_handoffs_milestone
+          on milestone_handoffs(milestone_id, position);
+
+        create table if not exists milestone_events (
+          id integer primary key autoincrement,
+          milestone_id text not null references milestones(milestone_id) on delete cascade,
+          event_type text not null,
+          actor_role text,
+          from_status text,
+          to_status text,
+          message text,
+          created_at text not null
+        );
+
+        create index if not exists idx_milestone_events_milestone
+          on milestone_events(milestone_id, id);
+        """,
+    )
+    for role_id in ("sm", "planning"):
+        for permission in sorted(MILESTONE_PERMISSIONS):
+            con.execute(
+                """
+                insert into role_permissions(role_id, permission)
+                values (?, ?)
+                on conflict(role_id, permission) do nothing
+                """,
+                (role_id, permission),
+            )
+
+
+def migration_v17_execution_boundary_modes(con: sqlite3.Connection) -> None:
+    milestone_columns = {
+        row["name"] for row in con.execute("PRAGMA table_info(milestones)").fetchall()
+    }
+    if "execution_mode" not in milestone_columns:
+        con.execute(
+            "alter table milestones add column execution_mode text not null "
+            "default 'milestone' check (execution_mode in ('milestone', 'hybrid'))"
+        )
+
+
+def migration_v18_role_boundaries(con: sqlite3.Connection) -> None:
+    try:
+        boundaries.migration(con)
+    except ValueError as exc:
+        raise MigrationError(str(exc)) from exc
+
+
+def migration_v19_delegation_safety(con: sqlite3.Connection) -> None:
+    con.execute("""create table if not exists handoff_cr_body_grants (
+        job_id text primary key references handoff_jobs(job_id),
+        cr_id text not null references change_requests(cr_id)
+    )""")
+
+
 MIGRATIONS = (
     (1, "initial_schema", migration_v1_initial_schema),
     (2, "handoff_cancel_permission", migration_v2_handoff_cancel_permission),
@@ -1220,6 +1316,10 @@ MIGRATIONS = (
         "outcome_links_and_notification_observations",
         migration_v15_outcome_links_and_notification_observations,
     ),
+    (16, "milestone_shift_boundaries", migration_v16_milestone_shift_boundaries),
+    (17, "execution_boundary_modes", migration_v17_execution_boundary_modes),
+    (18, "single_agent_role_boundaries", migration_v18_role_boundaries),
+    (19, "delegation_safety_contracts", migration_v19_delegation_safety),
 )
 
 
@@ -2110,6 +2210,28 @@ def global_stop_is_active(con: sqlite3.Connection) -> bool:
     return bool(row and row[0])
 
 
+def active_execution_rows(con: sqlite3.Connection) -> list[sqlite3.Row]:
+    if "role_executions" not in database_table_names(con):
+        return []
+    return con.execute(
+        "select role_id, generation, device_id, session_id, process_id, acquired_at "
+        "from role_executions where token is not null order by role_id"
+    ).fetchall()
+
+
+def rehearse_schema_migration(source_con: sqlite3.Connection) -> tuple[int, int, list[str]]:
+    probe = sqlite3.connect(":memory:")
+    probe.row_factory = sqlite3.Row
+    probe.execute("PRAGMA foreign_keys = ON")
+    try:
+        source_con.backup(probe)
+        result = migrate_schema(probe)
+        check_schema(probe)
+        return result
+    finally:
+        probe.close()
+
+
 def inspect_project_migration(root: Path, source: Path, target: Path) -> dict[str, object]:
     marker_exists = project_marker_path(root).is_file()
     if marker_exists:
@@ -2137,17 +2259,10 @@ def inspect_project_migration(root: Path, source: Path, target: Path) -> dict[st
             waiters = active_waiter_count(source_con)
             in_progress = in_progress_handoff_count(source_con)
             active_reviews = active_cr_review_count(source_con)
+            executions = active_execution_rows(source_con)
             globally_stopped = global_stop_is_active(source_con)
-            probe = sqlite3.connect(":memory:")
-            probe.row_factory = sqlite3.Row
-            probe.execute("PRAGMA foreign_keys = ON")
-            try:
-                source_con.backup(probe)
-                signature = database_content_signature(probe)
-                previous, current, pending = migrate_schema(probe)
-                check_schema(probe)
-            finally:
-                probe.close()
+            signature = database_content_signature(source_con)
+            previous, current, pending = rehearse_schema_migration(source_con)
     except sqlite3.DatabaseError as exc:
         raise MigrationError(f"database migration check failed: {exc}") from exc
 
@@ -2174,6 +2289,7 @@ def inspect_project_migration(root: Path, source: Path, target: Path) -> dict[st
         "active_waiters": waiters,
         "in_progress_handoffs": in_progress,
         "active_cr_reviews": active_reviews,
+        "active_executions": len(executions),
         "global_stop": globally_stopped,
         "project_marker": marker_exists,
         "token": token,
@@ -2195,6 +2311,7 @@ def print_project_migration_plan(plan: dict[str, object]) -> None:
     print(f"active_waiters: {plan['active_waiters']}")
     print(f"in_progress_handoffs: {plan['in_progress_handoffs']}")
     print(f"active_cr_reviews: {plan['active_cr_reviews']}")
+    print(f"active_executions: {plan['active_executions']}")
     print(f"global_stop: {'yes' if plan['global_stop'] else 'no'}")
     print(f"project_marker: {'present' if plan['project_marker'] else 'missing'}")
     print(f"plan_token: {plan['token']}")
@@ -2249,6 +2366,8 @@ def command_project_migrate(args: argparse.Namespace) -> int:
             f"cannot migrate while {plan['active_cr_reviews']} CR review(s) are claimed; "
             "decide or release them and check again"
         )
+    if plan["active_executions"]:
+        raise MigrationError("cannot migrate while execution reservations are active; drain, verify old process stop and release them first")
     if plan["layout_move"] and not plan["global_stop"]:
         raise MigrationError(
             "layout migration requires global maintenance stop; run 'baton stop --all', then rerun --check"
@@ -2497,6 +2616,8 @@ def seed_role_permissions(con: sqlite3.Connection) -> None:
         "handoff.cancel",
         "handoff.evidence_correct",
         "handoff.register",
+        "milestone.close",
+        "milestone.create",
         "notification.observe",
     ):
         con.execute(
@@ -2547,6 +2668,25 @@ def gate_event(
         values (?, ?, ?, ?, ?, ?, ?)
         """,
         (gate_name, event_type, actor_role, from_status, to_status, message, utc_now()),
+    )
+
+
+def milestone_event(
+    con: sqlite3.Connection,
+    milestone_id: str,
+    event_type: str,
+    actor_role: str | None = None,
+    from_status: str | None = None,
+    to_status: str | None = None,
+    message: str | None = None,
+) -> None:
+    con.execute(
+        """
+        insert into milestone_events(
+          milestone_id, event_type, actor_role, from_status, to_status, message, created_at
+        ) values (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (milestone_id, event_type, actor_role, from_status, to_status, message, utc_now()),
     )
 
 
@@ -2859,6 +2999,21 @@ def next_cr_id(con: sqlite3.Connection) -> str:
     return f"{prefix}{current + 1:03d}"
 
 
+def next_milestone_id(con: sqlite3.Connection) -> str:
+    prefix = f"MS-{today_text()}-"
+    rows = con.execute(
+        "select milestone_id from milestones where milestone_id like ?",
+        (f"{prefix}%",),
+    ).fetchall()
+    current = 0
+    for row in rows:
+        try:
+            current = max(current, int(row["milestone_id"].rsplit("-", 1)[1]))
+        except ValueError:
+            continue
+    return f"{prefix}{current + 1:03d}"
+
+
 def active_review_claimant(row: sqlite3.Row) -> str:
     if row["status"] != "submitted":
         return ""
@@ -3104,10 +3259,97 @@ def get_stop_control(con: sqlite3.Connection, role: str) -> sqlite3.Row | None:
     ).fetchone()
 
 
+def active_shift_scope(con: sqlite3.Connection, role: str) -> str:
+    if get_stop_control(con, role):
+        return ""
+    scopes = control_scopes_for_role(role)
+    expire_shift_controls(con, scopes)
+    row = con.execute(
+        """
+        select scope
+        from handoff_controls
+        where stopped = 0 and work_until is not null and work_until > ?
+          and scope in (?, ?)
+        order by case scope when 'all' then 0 else 1 end
+        limit 1
+        """,
+        (utc_now(), *scopes),
+    ).fetchone()
+    return str(row["scope"]) if row else ""
+
+
+def active_global_shift(con: sqlite3.Connection) -> bool:
+    expire_shift_controls(con, ("all",))
+    row = con.execute(
+        """
+        select 1
+        from handoff_controls
+        where scope = 'all' and stopped = 0
+          and work_until is not null and work_until > ?
+        """,
+        (utc_now(),),
+    ).fetchone()
+    return bool(row)
+
+
+def milestone_for_job(con: sqlite3.Connection, job_id: str) -> sqlite3.Row | None:
+    return con.execute(
+        """
+        select milestone.milestone_id, milestone.status, milestone.title,
+               milestone.execution_mode
+        from milestone_handoffs link
+        join milestones milestone on milestone.milestone_id = link.milestone_id
+        where link.job_id = ?
+        """,
+        (job_id,),
+    ).fetchone()
+
+
+def milestone_shift_active_for_job(
+    con: sqlite3.Connection,
+    job_id: str,
+    role: str,
+) -> bool:
+    milestone = milestone_for_job(con, job_id)
+    if not milestone or milestone["status"] != "open":
+        return not milestone
+    if milestone["execution_mode"] == "hybrid":
+        return active_global_shift(con)
+    return bool(active_shift_scope(con, role))
+
+
+def require_milestone_active_shift(
+    con: sqlite3.Connection,
+    job_id: str,
+    role: str,
+) -> None:
+    milestone = milestone_for_job(con, job_id)
+    if not milestone:
+        return
+    if milestone["status"] != "open":
+        raise SystemExit(
+            f"ERROR: milestone {milestone['milestone_id']} is {milestone['status']}; "
+            f"handoff {job_id} cannot start"
+        )
+    if milestone["execution_mode"] == "hybrid" and not active_global_shift(con):
+        raise SystemExit(
+            f"ERROR: hybrid milestone handoff {job_id} requires an active global shift; "
+            "run an authorized 'baton shift extend --all' or 'baton shift start --all'"
+        )
+    if milestone["execution_mode"] == "milestone" and not active_shift_scope(con, role):
+        raise SystemExit(
+            f"ERROR: milestone handoff {job_id} requires an active finite shift for role {role}; "
+            "run 'baton shift start --all' or an authorized role shift start"
+        )
+
+
 def start_waiter(args: argparse.Namespace, wait_kind: str, permission: str = "") -> tuple[str, str, int]:
     with connect(args.db) as con:
         init_schema(con)
         role = require_permission(con, args.role, permission) if permission else resolve_role(con, args.role)
+        agent_id = optional_agent_id(args) or boundaries.owner_agent(con, role)
+        if not boundaries.eligible(con, role, agent_id):
+            raise SystemExit(f"ERROR: role {role} is assigned to another responsible agent")
     waiter_id = str(uuid.uuid4())
     active_waiters = heartbeat_waiter(
         args.db,
@@ -3260,9 +3502,17 @@ def command_upgrade_preflight(args: argparse.Namespace) -> int:
         waiters = active_waiter_rows(con)
         handoffs = in_progress_handoff_rows(con)
         reviews = active_cr_review_rows(con)
+        executions = active_execution_rows(con)
         global_stop = global_stop_is_active(con)
+        migration_error = ""
+        try:
+            validate_database(con)
+            _, _, pending = rehearse_schema_migration(con)
+        except (MigrationError, sqlite3.DatabaseError) as exc:
+            migration_error = str(exc)
+            pending = []
 
-    ready = global_stop and not waiters and not handoffs and not reviews
+    ready = global_stop and not waiters and not handoffs and not reviews and not executions and not migration_error
     payload = {
         "status": "ready" if ready else "not_ready",
         "database": str(path),
@@ -3272,6 +3522,10 @@ def command_upgrade_preflight(args: argparse.Namespace) -> int:
         "active_waiters": [{key: row[key] for key in row.keys()} for row in waiters],
         "active_handoffs": [{key: row[key] for key in row.keys()} for row in handoffs],
         "active_cr_reviews": [{key: row[key] for key in row.keys()} for row in reviews],
+        "active_executions": [dict(row) for row in executions],
+        "migration_rehearsal_ok": not migration_error,
+        "migration_error": migration_error,
+        "pending_migrations": pending,
     }
     if args.format == "json":
         print(json.dumps(payload, indent=2, ensure_ascii=False))
@@ -3287,6 +3541,9 @@ def command_upgrade_preflight(args: argparse.Namespace) -> int:
     print(f"cli_schema_compatible: {str(compatibility['cli_schema_compatible']).lower()}")
     print(f"workflow_commands_ready: {str(compatibility['workflow_commands_ready']).lower()}")
     print(f"global_stop: {'yes' if global_stop else 'no'}")
+    print(f"migration_rehearsal_ok: {str(not migration_error).lower()}")
+    if migration_error:
+        print(f"migration_error: {migration_error}")
     for row in waiters:
         print(
             f"waiter: {row['waiter_id']} kind={row['wait_kind']} role={row['role_id']} "
@@ -3311,6 +3568,12 @@ def command_upgrade_preflight(args: argparse.Namespace) -> int:
         print("action: finish, fail, or cooperatively cancel the listed handoffs")
     if reviews:
         print("action: decide or release the listed CR reviews")
+    for row in executions:
+        print(f"execution: role={row['role_id']} generation={row['generation']} device={row['device_id']}")
+    if executions:
+        print("action: drain work, verify old process stop, then release execution reservations")
+    if migration_error:
+        print("action: resolve the reported migration conflict with the previous compatible Baton; no automatic repair")
     if ready:
         print(
             "action: upgrade Baton, read 'baton guide show upgrade' and "
@@ -3340,6 +3603,8 @@ def command_migrate(args: argparse.Namespace) -> int:
         if not tables.intersection(baton_tables):
             raise MigrationError(f"database is not a recognized Baton database: {args.db}")
         previous = current_schema_version(con)
+        if active_execution_rows(con):
+            raise MigrationError("cannot migrate while execution reservations are active; drain, verify old process stop and release them first")
         if previous == LATEST_SCHEMA_VERSION:
             current = check_schema(con)
             marker = ensure_marker_for_database(path)
@@ -3354,6 +3619,7 @@ def command_migrate(args: argparse.Namespace) -> int:
         waiters = active_waiter_rows(con)
         active_handoffs = in_progress_handoff_rows(con)
         active_reviews = active_cr_review_rows(con)
+        active_executions = active_execution_rows(con)
         blockers: list[str] = []
         if waiters:
             blockers.append("waiters=" + ",".join(row["waiter_id"] for row in waiters))
@@ -3364,6 +3630,8 @@ def command_migrate(args: argparse.Namespace) -> int:
             )
         if active_reviews:
             blockers.append("cr_reviews=" + ",".join(row["cr_id"] for row in active_reviews))
+        if active_executions:
+            blockers.append("executions=" + ",".join(row["role_id"] for row in active_executions))
         if blockers:
             raise MigrationError(
                 "cannot migrate while workflow activity is present: "
@@ -3438,6 +3706,63 @@ def command_role_add(args: argparse.Namespace) -> int:
     print(f"Added role {role_id}")
     return 0
 
+
+
+def command_role_boundary_set(args: argparse.Namespace) -> int:
+    with connect(args.db) as con:
+        init_schema(con)
+        begin_immediate(con)
+        role = resolve_role(con, args.role_id)
+        if not args.agent_id.strip():
+            raise SystemExit("ERROR: --agent-id cannot be blank")
+        boundaries.configure(con, role, args.agent_id.strip(), args.scope, args.write_path)
+        event(con, "role_boundary_set", actor_role="sm", actor_id=args.agent_id,
+              message=f"role={role}; scope={args.scope}; write_paths={json.dumps(args.write_path)}")
+        con.commit()
+    print(f"Configured role boundary {role} agent={args.agent_id}")
+    return 0
+
+
+def command_role_boundary_list(args: argparse.Namespace) -> int:
+    with connect_readonly(args.db) as con:
+        check_schema(con)
+        rows = con.execute("select * from role_boundaries order by role_id").fetchall()
+    print(json.dumps([dict(row) for row in rows], indent=2, ensure_ascii=False))
+    return 0
+
+
+def command_agent_execution_acquire(args: argparse.Namespace) -> int:
+    with connect(args.db) as con:
+        init_schema(con)
+        begin_immediate(con)
+        role = resolve_role(con, args.role)
+        token, generation = boundaries.acquire(con, role, agent_id_value(args),
+                                               args.device_id, args.session_id, args.process_id)
+        event(con, "execution_acquired", actor_role=role, actor_id=agent_id_value(args),
+              message=f"device={args.device_id}; session={args.session_id}; process={args.process_id}; generation={generation}")
+        con.commit()
+    print(json.dumps({"role": role, "token": token, "generation": generation}))
+    return 0
+
+
+def command_agent_execution_release(args: argparse.Namespace) -> int:
+    with connect(args.db) as con:
+        init_schema(con)
+        begin_immediate(con)
+        role = resolve_role(con, args.role)
+        boundaries.release(con, role, args.token, args.stopped_evidence)
+        event(con, "execution_released", actor_role=role, message=args.stopped_evidence)
+        con.commit()
+    print(f"Released role execution {role}")
+    return 0
+
+
+def command_agent_execution_list(args: argparse.Namespace) -> int:
+    with connect_readonly(args.db) as con:
+        check_schema(con)
+        rows = con.execute("select role_id,generation,device_id,session_id,process_id,acquired_at,released_at,token is not null as active from role_executions order by role_id").fetchall()
+    print(json.dumps([dict(row) for row in rows], indent=2))
+    return 0
 
 def command_role_alias_add(args: argparse.Namespace) -> int:
     alias = normalize_role(args.alias)
@@ -3549,6 +3874,7 @@ def command_agent_workstream_add(args: argparse.Namespace) -> int:
         init_schema(con)
         begin_immediate(con)
         role = resolve_role(con, args.role)
+        boundaries.require_owner(con, role, agent_id)
         added = con.execute(
             """
             insert into agent_workstreams(agent_id, role_id, workstream, created_at)
@@ -3662,6 +3988,7 @@ def command_agent_session_set(args: argparse.Namespace) -> int:
         init_schema(con)
         begin_immediate(con)
         role = resolve_role(con, args.role)
+        boundaries.require_owner(con, role, agent_id)
         endpoint = con.execute(
             "select * from agent_sessions where host = ? and thread_id = ?",
             (host, thread_id),
@@ -3672,6 +3999,9 @@ def command_agent_session_set(args: argparse.Namespace) -> int:
             )
         active = active_agent_session(con, agent_id)
         same_endpoint = bool(active and active["host"] == host and active["thread_id"] == thread_id)
+        slot = con.execute("select token from role_executions where role_id=?", (role,)).fetchone()
+        if active and not same_endpoint and slot and slot["token"]:
+            raise SystemExit("ERROR: release the role execution reservation before replacing its endpoint")
         if active and not same_endpoint and not args.replace:
             raise SystemExit(
                 f"ERROR: agent {agent_id} already has active session {active['session_id']} "
@@ -3741,6 +4071,9 @@ def command_agent_session_end(args: argparse.Namespace) -> int:
         session = active_agent_session(con, agent_id)
         if not session:
             raise SystemExit(f"ERROR: no active session for agent {agent_id}")
+        boundaries.require_owner(con, session["role_id"], agent_id, execution=False)
+        if con.execute("select 1 from role_executions where role_id=? and token is not null", (session["role_id"],)).fetchone():
+            raise SystemExit("ERROR: cannot end an endpoint while its execution reservation is active; drain, stop and release first")
         now = utc_now()
         con.execute(
             """
@@ -3883,6 +4216,7 @@ def create_handoff_job(
             "insert into handoff_dependencies(job_id, depends_on_job_id) values (?, ?)",
             (job_id, dep),
         )
+    con.execute("insert into handoff_write_paths(job_id,write_paths) values (?, '[]')", (job_id,))
     for gate_name in normalized_gates:
         con.execute(
             "insert into handoff_gate_dependencies(job_id, gate_name) values (?, ?)",
@@ -3913,11 +4247,24 @@ def create_handoff_job(
 
 def command_register(args: argparse.Namespace) -> int:
     depends_on = args.depends_on or []
+    milestone_id = args.milestone.strip()
     assessment = assess_workspace(args.db, workspace_root_value=args.workspace_root)
     with connect(args.db) as con:
         init_schema(con)
         begin_immediate(con)
         actor_role = require_permission(con, args.actor_role, "handoff.register")
+        if milestone_id:
+            milestone = con.execute(
+                "select status from milestones where milestone_id = ?",
+                (milestone_id,),
+            ).fetchone()
+            if not milestone:
+                raise SystemExit(f"ERROR: unknown milestone: {milestone_id}")
+            if milestone["status"] != "open":
+                raise SystemExit(
+                    f"ERROR: milestone is not open: {milestone_id} "
+                    f"status={milestone['status']}"
+                )
         job_id, status, role, warnings = create_handoff_job(
             con,
             args.title,
@@ -3939,6 +4286,32 @@ def command_register(args: argparse.Namespace) -> int:
             operation="registered",
             actor_role=actor_role,
         )
+        write_paths = boundaries.validate_writes(con, role, args.write_path)
+        con.execute("update handoff_write_paths set write_paths=? where job_id=?",
+                    (json.dumps(write_paths), job_id))
+        if milestone_id:
+            position = int(
+                con.execute(
+                    "select coalesce(max(position), 0) + 1 "
+                    "from milestone_handoffs where milestone_id = ?",
+                    (milestone_id,),
+                ).fetchone()[0]
+            )
+            con.execute(
+                """
+                insert into milestone_handoffs(
+                  milestone_id, job_id, required, position, created_at
+                ) values (?, ?, 1, ?, ?)
+                """,
+                (milestone_id, job_id, position, utc_now()),
+            )
+            milestone_event(
+                con,
+                milestone_id,
+                "handoff_linked",
+                actor_role=actor_role,
+                message=f"job_id={job_id} position={position} required=1",
+            )
         con.commit()
     for warning in warnings:
         print(f"WARNING: {warning}", file=sys.stderr)
@@ -4220,6 +4593,7 @@ def transition_cr_to_submitted(args: argparse.Namespace, resubmit: bool) -> int:
             raise SystemExit(f"ERROR: CR must be {expected}: {args.cr_id} status={row['status']}")
         if row["author_role"] != actor_role:
             raise SystemExit(f"ERROR: CR author role is {row['author_role']}, not {actor_role}")
+        boundaries.require_owner(con, actor_role, responsible_agent_value(con, args, actor_role))
         require_distinct_cr_roles(row["author_role"], row["reviewer_role"])
         body_hash = cr_body_hash(project_file_path(con, row["file_path"]))
         now = utc_now()
@@ -4267,7 +4641,12 @@ def assert_reviewer_action(
         raise SystemExit(f"ERROR: CR reviewer role is {row['reviewer_role']}, not {actor_role}")
     if row["author_role"] == actor_role:
         raise SystemExit("ERROR: reviewer role cannot review its own CR")
-    effective_claimant = claimant or actor_role
+    effective_claimant = claimant or boundaries.owner_agent(con, actor_role)
+    boundaries.require_owner(con, actor_role, effective_claimant)
+    if row["status"] == "submitted" and not row["review_claimed_by"]:
+        stopped = get_stop_control(con, actor_role)
+        if stopped:
+            raise SystemExit(f"ERROR: cannot start an unclaimed review while role {actor_role} is stopped by {stopped['scope']}")
     if (
         row["status"] == "submitted"
         and row["review_claimed_by"]
@@ -4289,7 +4668,7 @@ def command_cr_claim_review(args: argparse.Namespace) -> int:
         init_schema(con)
         begin_immediate(con)
         role = require_permission(con, args.role, "cr.review")
-        claimant = claimed_by_value(args, role)
+        claimant = responsible_agent_value(con, args, role)
         row = con.execute(
             "select * from change_requests where cr_id = ?",
             (args.cr_id,),
@@ -4304,6 +4683,9 @@ def command_cr_claim_review(args: argparse.Namespace) -> int:
             raise SystemExit(
                 f"ERROR: CR review is already claimed by {row['review_claimed_by']}: {args.cr_id}"
             )
+        stopped = get_stop_control(con, role)
+        if stopped:
+            raise SystemExit(f"ERROR: role {role} is stopped by {stopped['scope']}: {stopped['reason']}")
         require_workstream_assignment(
             con,
             claimant,
@@ -4347,7 +4729,8 @@ def command_cr_release_review(args: argparse.Namespace) -> int:
         init_schema(con)
         begin_immediate(con)
         role = require_permission(con, args.role, "cr.review")
-        claimant = claimed_by_value(args, role)
+        claimant = responsible_agent_value(con, args, role)
+        boundaries.require_owner(con, role, claimant)
         row = con.execute(
             "select * from change_requests where cr_id = ?",
             (args.cr_id,),
@@ -4437,6 +4820,7 @@ def command_cr_request_revision(args: argparse.Namespace) -> int:
             "insert into cr_handoffs(cr_id, job_id, kind, created_at) values (?, ?, 'revision', ?)",
             (args.cr_id, job_id, now),
         )
+        con.execute("insert into handoff_cr_body_grants(job_id,cr_id) values (?,?)", (job_id, args.cr_id))
         cr_event(con, args.cr_id, "revision_requested", actor_role=actor_role, from_status="submitted", to_status="revision_requested", message=reason)
         sync_cr_file(con, args.cr_id)
         con.commit()
@@ -4493,6 +4877,7 @@ def command_cr_seal(args: argparse.Namespace) -> int:
             args.cr_id,
             args.role,
             "cr.review",
+            optional_agent_id(args, "claimed_by"),
         )
         if row["status"] not in {"approved", "implemented"}:
             raise SystemExit(
@@ -4801,6 +5186,7 @@ def command_cr_create_handoff(args: argparse.Namespace) -> int:
             args.cr_id,
             args.by_role,
             "cr.assign_implementation",
+            optional_agent_id(args, "claimed_by"),
         )
         if row["status"] != "approved":
             raise SystemExit(f"ERROR: CR must be approved: {args.cr_id} status={row['status']}")
@@ -4817,6 +5203,8 @@ def command_cr_create_handoff(args: argparse.Namespace) -> int:
             actor_role,
             args.workstream,
         )
+        write_paths = boundaries.validate_writes(con, role, args.write_path)
+        con.execute("update handoff_write_paths set write_paths=? where job_id=?", (json.dumps(write_paths),job_id))
         con.execute(
             "insert into cr_handoffs(cr_id, job_id, kind, created_at) values (?, ?, 'implementation', ?)",
             (args.cr_id, job_id, utc_now()),
@@ -4956,6 +5344,7 @@ def command_cr_link_handoff(args: argparse.Namespace) -> int:
             args.cr_id,
             args.role,
             "cr.assign_implementation",
+            optional_agent_id(args, "claimed_by"),
         )
         if cr["status"] != "approved":
             raise SystemExit(
@@ -5057,6 +5446,7 @@ def command_cr_supersede_handoff(args: argparse.Namespace) -> int:
             args.cr_id,
             args.role,
             "cr.assign_implementation",
+            optional_agent_id(args, "claimed_by"),
         )
         if row["status"] != "approved":
             raise SystemExit(f"ERROR: CR must be approved: {args.cr_id} status={row['status']}")
@@ -5219,6 +5609,7 @@ def command_cr_mark_implemented(args: argparse.Namespace) -> int:
             args.cr_id,
             args.role,
             "cr.mark_implemented",
+            optional_agent_id(args, "claimed_by"),
         )
         if row["status"] != "approved":
             raise SystemExit(f"ERROR: CR must be approved: {args.cr_id} status={row['status']}")
@@ -5493,7 +5884,7 @@ def warn_agent_session_role(con: sqlite3.Connection, role: str, agent_id: str) -
     if session_role and session_role != role:
         print(
             f"WARNING: resolved agent {agent_id} has active session role {session_role}, "
-            f"but requested role is {role}; continuing because Baton permits explicit multi-role use",
+            f"but requested role is {role}; responsibility mismatch prevents claim",
             file=sys.stderr,
         )
     return session_role
@@ -5577,6 +5968,9 @@ def next_review_for_agent(
     role: str,
     agent_id: str,
 ) -> sqlite3.Row | None:
+    agent_id = agent_id or boundaries.owner_agent(con, role)
+    if not boundaries.eligible(con, role, agent_id):
+        return None
     return con.execute(
         """
         select cr_id, title, file_path, reviewer_workstream, review_claimed_by
@@ -5606,6 +6000,7 @@ def command_cr_wait_review(args: argparse.Namespace) -> int:
         while True:
             with connect(args.db) as con:
                 init_schema(con)
+                agent_id = agent_id or boundaries.owner_agent(con, role)
                 require_permission(con, role, "cr.review")
                 stopped = get_stop_control(con, role)
                 row = next_review_for_agent(con, role, agent_id)
@@ -5648,6 +6043,7 @@ def command_watch(args: argparse.Namespace) -> int:
         while True:
             with connect(args.db) as con:
                 init_schema(con)
+                agent_id = agent_id or boundaries.owner_agent(con, role)
                 stopped = get_stop_control(con, role)
             if stopped:
                 reason = f" reason={stopped['reason']}" if stopped["reason"] else ""
@@ -5658,6 +6054,7 @@ def command_watch(args: argparse.Namespace) -> int:
             command_promote_ready(promote_args)
             with connect(args.db) as con:
                 init_schema(con)
+                agent_id = agent_id or boundaries.owner_agent(con, role)
                 can_review = bool(
                     con.execute(
                         "select 1 from role_permissions where role_id = ? and permission = 'cr.review'",
@@ -5675,6 +6072,8 @@ def command_watch(args: argparse.Namespace) -> int:
                         f"{review['review_claimed_by'] or ''}"
                     )
                     return 0
+                milestone_shift_active = 1 if active_shift_scope(con, role) else 0
+                hybrid_global_active = 1 if active_global_shift(con) else 0
                 handoff = con.execute(
                     """
                     select job_id, title, workstream
@@ -5688,10 +6087,32 @@ def command_watch(args: argparse.Namespace) -> int:
                             and route.workstream = job.workstream
                         )
                       )
+                      and (
+                        not exists (
+                          select 1 from milestone_handoffs link
+                          where link.job_id = job.job_id
+                        )
+                        or exists (
+                          select 1
+                          from milestone_handoffs link
+                          join milestones milestone
+                            on milestone.milestone_id = link.milestone_id
+                          where link.job_id = job.job_id and milestone.status = 'open'
+                            and (
+                              (milestone.execution_mode = 'milestone' and ? = 1)
+                              or (milestone.execution_mode = 'hybrid' and ? = 1)
+                            )
+                        )
+                      )
                     order by created_at, job_id
                     limit 1
                     """,
-                    (role, agent_id),
+                    (
+                        role,
+                        agent_id,
+                        milestone_shift_active,
+                        hybrid_global_active,
+                    ),
                 ).fetchone()
             if handoff:
                 route = f"\t{handoff['workstream']}" if handoff["workstream"] else ""
@@ -5701,6 +6122,7 @@ def command_watch(args: argparse.Namespace) -> int:
                 if getattr(args, "explain", False):
                     with connect(args.db) as con:
                         init_schema(con)
+                        agent_id = agent_id or boundaries.owner_agent(con, role)
                         explain_agent_eligibility(con, role, agent_id, include_reviews=True)
                 print(f"Timed out watching role {role}")
                 return 2
@@ -5811,6 +6233,378 @@ def blocking_outcome_context_counts(
     return counts
 
 
+def milestone_assessment(
+    con: sqlite3.Connection,
+    milestone_id: str,
+) -> dict[str, object]:
+    milestone = con.execute(
+        "select * from milestones where milestone_id = ?",
+        (milestone_id,),
+    ).fetchone()
+    if not milestone:
+        raise SystemExit(f"ERROR: unknown milestone: {milestone_id}")
+    jobs = con.execute(
+        """
+        select job.*, link.position, link.required
+        from milestone_handoffs link
+        join handoff_jobs job on job.job_id = link.job_id
+        where link.milestone_id = ?
+        order by link.position
+        """,
+        (milestone_id,),
+    ).fetchall()
+    blockers: list[dict[str, str]] = []
+    handoffs: list[dict[str, object]] = []
+    if milestone["status"] != "open":
+        blockers.append(
+            {
+                "code": "milestone_not_open",
+                "job_id": "",
+                "detail": f"status={milestone['status']}",
+            }
+        )
+    if milestone["status"] == "open" and milestone["execution_mode"] == "hybrid":
+        global_shift = con.execute(
+            "select stopped, work_until from handoff_controls where scope = 'all'"
+        ).fetchone()
+        if (
+            not global_shift
+            or global_shift["stopped"]
+            or not global_shift["work_until"]
+            or global_shift["work_until"] <= utc_now()
+        ):
+            blockers.append(
+                {
+                    "code": "hybrid_global_shift_inactive",
+                    "job_id": "",
+                    "detail": "extend or restart the global shift before closing",
+                }
+            )
+    if not jobs:
+        blockers.append(
+            {
+                "code": "no_required_handoffs",
+                "job_id": "",
+                "detail": "at least one required handoff must be linked",
+            }
+        )
+    for job in jobs:
+        job_id = str(job["job_id"])
+        outcome_crs = [
+            {key: item[key] for key in item.keys()}
+            for item in handoff_outcome_cr_rows(con, job_id)
+        ]
+        blocking_context = blocking_context_for_status(
+            job["completion_blocking"], outcome_crs
+        )
+        item = {
+            "job_id": job_id,
+            "position": int(job["position"]),
+            "required": bool(job["required"]),
+            "status": job["status"],
+            "target_role": job["target_role"],
+            "title": job["title"],
+            "completion_outcome": job["completion_outcome"],
+            "completion_blocking": bool(job["completion_blocking"]),
+            "blocking_context": blocking_context,
+        }
+        handoffs.append(item)
+        if job["status"] != "finished":
+            blockers.append(
+                {
+                    "code": "handoff_not_finished",
+                    "job_id": job_id,
+                    "detail": f"status={job['status']}",
+                }
+            )
+        if job["completion_blocking"] and blocking_context != "implemented_cr":
+            blockers.append(
+                {
+                    "code": "blocking_outcome_unresolved",
+                    "job_id": job_id,
+                    "detail": f"blocking_context={blocking_context}",
+                }
+            )
+        gate_rows = con.execute(
+            """
+            select gate.gate_name, gate.status
+            from handoff_gate_dependencies dependency
+            join workflow_gates gate on gate.gate_name = dependency.gate_name
+            where dependency.job_id = ? and gate.status != 'released'
+            order by gate.gate_name
+            """,
+            (job_id,),
+        ).fetchall()
+        for gate in gate_rows:
+            blockers.append(
+                {
+                    "code": "gate_not_released",
+                    "job_id": job_id,
+                    "detail": f"gate={gate['gate_name']} status={gate['status']}",
+                }
+            )
+        unresolved_failure = con.execute(
+            """
+            select count(*)
+            from handoff_failure_reviews
+            where job_id = ? and resolution is null
+            """,
+            (job_id,),
+        ).fetchone()[0]
+        if unresolved_failure:
+            blockers.append(
+                {
+                    "code": "failure_review_unresolved",
+                    "job_id": job_id,
+                    "detail": f"count={unresolved_failure}",
+                }
+            )
+        implementation_crs = con.execute(
+            """
+            select cr.cr_id, cr.status
+            from cr_handoffs link
+            join change_requests cr on cr.cr_id = link.cr_id
+            where link.job_id = ? and link.kind = 'implementation'
+              and cr.status != 'implemented'
+            order by cr.cr_id
+            """,
+            (job_id,),
+        ).fetchall()
+        for cr in implementation_crs:
+            blockers.append(
+                {
+                    "code": "implementation_cr_not_implemented",
+                    "job_id": job_id,
+                    "detail": f"cr={cr['cr_id']} status={cr['status']}",
+                }
+            )
+    payload = {key: milestone[key] for key in milestone.keys()}
+    payload["handoffs"] = handoffs
+    payload["blockers"] = blockers
+    payload["ready_to_close"] = not blockers
+    return payload
+
+
+def print_milestone_assessment(payload: dict[str, object], output_format: str) -> None:
+    if output_format == "json":
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return
+    state = (
+        "COMPLETED"
+        if payload["status"] == "completed"
+        else "READY_FOR_PLANNER_CLOSE" if payload["ready_to_close"] else "BLOCKED"
+    )
+    print(
+        f"{state} {payload['milestone_id']} status={payload['status']} "
+        f"mode={payload['execution_mode']} handoffs={len(payload['handoffs'])} "
+        f"title={payload['title']}"
+    )
+    for item in payload["handoffs"]:
+        print(
+            f"HANDOFF {item['position']} {item['job_id']} status={item['status']} "
+            f"role={item['target_role']} blocking_context={item['blocking_context']} "
+            f"title={item['title']}"
+        )
+    for blocker in payload["blockers"]:
+        job = f" job={blocker['job_id']}" if blocker["job_id"] else ""
+        print(f"BLOCKER {blocker['code']}{job} {blocker['detail']}")
+
+
+def command_milestone_create(args: argparse.Namespace) -> int:
+    title = args.title.strip()
+    if not title:
+        raise SystemExit("ERROR: --title cannot be blank")
+    duration = args.duration.strip()
+    if args.mode == "milestone" and duration:
+        raise SystemExit("ERROR: --duration is only valid with '--mode hybrid'")
+    if args.mode == "hybrid" and not duration:
+        raise SystemExit("ERROR: --mode hybrid requires --duration")
+    shift_duration = parse_duration(duration) if duration else None
+    with connect(args.db) as con:
+        init_schema(con)
+        begin_immediate(con)
+        actor_role = require_permission(con, args.role, "milestone.create")
+        existing = con.execute(
+            "select milestone_id from milestones where status = 'open'"
+        ).fetchone()
+        if existing:
+            raise SystemExit(
+                f"ERROR: open milestone already exists: {existing['milestone_id']}"
+            )
+        if args.mode == "hybrid":
+            expire_shift_controls(con, ("all",))
+            active_control = con.execute(
+                """
+                select 1 from handoff_controls
+                where scope = 'all' and stopped = 0
+                  and work_until is not null and work_until > ?
+                """,
+                (utc_now(),),
+            ).fetchone()
+            if active_control:
+                raise SystemExit(
+                    "ERROR: an active global shift already exists; end it before creating "
+                    "a hybrid milestone"
+                )
+        milestone_id = next_milestone_id(con)
+        con.execute(
+            """
+            insert into milestones(
+              milestone_id, title, status, created_by_role, created_at, execution_mode
+            ) values (?, ?, 'open', ?, ?, ?)
+            """,
+            (milestone_id, title, actor_role, utc_now(), args.mode),
+        )
+        milestone_event(
+            con,
+            milestone_id,
+            "created",
+            actor_role=actor_role,
+            to_status="open",
+            message=f"mode={args.mode}; {title}",
+        )
+        if shift_duration is not None:
+            work_until = format_utc(datetime.now(timezone.utc) + shift_duration)
+            set_shift_until(
+                con,
+                "all",
+                work_until,
+                f"hybrid milestone {milestone_id} active",
+            )
+            event(
+                con,
+                "shift_started",
+                actor_role=actor_role,
+                message=f"all until {work_until}; hybrid milestone {milestone_id}",
+            )
+        con.commit()
+    suffix = f" global_until={work_until}" if shift_duration is not None else ""
+    print(f"Created milestone {milestone_id} mode={args.mode} title={title}{suffix}")
+    return 0
+
+
+def command_milestone_list(args: argparse.Namespace) -> int:
+    conditions = "where status = ?" if args.status else ""
+    params: tuple[object, ...] = (args.status,) if args.status else ()
+    with connect(args.db) as con:
+        init_schema(con)
+        rows = con.execute(
+            f"""
+            select milestone.*,
+                   (select count(*) from milestone_handoffs link
+                    where link.milestone_id = milestone.milestone_id) as handoff_count
+            from milestones milestone
+            {conditions}
+            order by created_at, milestone_id
+            """,
+            params,
+        ).fetchall()
+    payload = [{key: row[key] for key in row.keys()} for row in rows]
+    if args.format == "json":
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+    if not rows:
+        print("No milestones.")
+        return 0
+    for row in rows:
+        print(
+            f"{row['milestone_id']}\t{row['status']}\tmode={row['execution_mode']}\t"
+            f"handoffs={row['handoff_count']}\t"
+            f"{row['title']}"
+        )
+    return 0
+
+
+def command_milestone_show(args: argparse.Namespace) -> int:
+    with connect(args.db) as con:
+        init_schema(con)
+        payload = milestone_assessment(con, args.milestone_id)
+        payload["events"] = [
+            {key: row[key] for key in row.keys()}
+            for row in con.execute(
+                """
+                select event_type, actor_role, from_status, to_status, message, created_at
+                from milestone_events
+                where milestone_id = ?
+                order by id
+                """,
+                (args.milestone_id,),
+            ).fetchall()
+        ]
+    print_milestone_assessment(payload, args.format)
+    if args.format == "text":
+        for item in payload["events"]:
+            print(
+                f"EVENT {item['created_at']} {item['event_type']} "
+                f"{item['from_status'] or ''}->{item['to_status'] or ''} "
+                f"role={item['actor_role'] or ''} {item['message'] or ''}"
+            )
+    return 0
+
+
+def command_milestone_status(args: argparse.Namespace) -> int:
+    with connect(args.db) as con:
+        init_schema(con)
+        payload = milestone_assessment(con, args.milestone_id)
+    print_milestone_assessment(payload, args.format)
+    return 0 if payload["ready_to_close"] else 2
+
+
+def command_milestone_close(args: argparse.Namespace) -> int:
+    if args.check:
+        with connect_readonly(args.db) as con:
+            check_schema(con)
+            payload = milestone_assessment(con, args.milestone_id)
+        print_milestone_assessment(payload, args.format)
+        return 0 if payload["ready_to_close"] else 2
+    if not args.role:
+        raise SystemExit("ERROR: --role is required to close a milestone")
+    evidence = args.evidence.strip()
+    if not evidence:
+        raise SystemExit("ERROR: --evidence is required to close a milestone")
+    if args.end_shift != "all":
+        raise SystemExit("ERROR: milestone close requires '--end-shift all'")
+    with connect(args.db) as con:
+        init_schema(con)
+        begin_immediate(con)
+        actor_role = require_permission(con, args.role, "milestone.close")
+        expire_shift_controls(con, ("all",))
+        payload = milestone_assessment(con, args.milestone_id)
+        if not payload["ready_to_close"]:
+            con.commit()
+            print_milestone_assessment(payload, args.format)
+            return 2
+        completed_at = utc_now()
+        updated = con.execute(
+            """
+            update milestones
+            set status = 'completed', completion_evidence = ?,
+                completed_by_role = ?, completed_at = ?
+            where milestone_id = ? and status = 'open'
+            """,
+            (evidence, actor_role, completed_at, args.milestone_id),
+        )
+        if updated.rowcount != 1:
+            raise SystemExit(
+                f"ERROR: milestone is no longer open: {args.milestone_id}"
+            )
+        reason = f"milestone {args.milestone_id} completed: {evidence}"
+        upsert_control(con, "all", True, reason)
+        milestone_event(
+            con,
+            args.milestone_id,
+            "completed",
+            actor_role=actor_role,
+            from_status="open",
+            to_status="completed",
+            message=evidence,
+        )
+        event(con, "shift_ended", actor_role=actor_role, message=f"all: {reason}")
+        con.commit()
+    print(f"Completed milestone {args.milestone_id}; stopped all shifts")
+    return 0
+
+
 def command_status(args: argparse.Namespace) -> int:
     with connect(args.db) as con:
         init_schema(con)
@@ -5884,7 +6678,28 @@ def command_handoff_show(args: argparse.Namespace) -> int:
             for item in handoff_outcome_cr_rows(con, args.job_id)
         ]
         outcome_cr_status = str(outcome_crs[0]["status"] if outcome_crs else "")
+        milestone = milestone_for_job(con, args.job_id)
+        write_contract = con.execute("select write_paths from handoff_write_paths where job_id=?", (args.job_id,)).fetchone()
+        body_grant = con.execute("""select g.cr_id, c.file_path, c.status as cr_status,
+            c.author_role, c.active_revision_job_id from handoff_cr_body_grants g
+            join change_requests c on c.cr_id=g.cr_id where g.job_id=?""", (args.job_id,)).fetchone()
     payload = {key: row[key] for key in row.keys()}
+    payload["write_paths"] = json.loads(write_contract["write_paths"]) if write_contract else []
+    payload["write_declaration"] = (
+        "legacy_undeclared" if not write_contract else
+        "cr_body_only" if body_grant else
+        "paths" if payload["write_paths"] else "read_only"
+    )
+    payload["cr_body_grant"] = {
+        "cr_id": body_grant["cr_id"],
+        "file_path": body_grant["file_path"],
+        "active": body_grant["cr_status"] == "revision_requested"
+        and body_grant["active_revision_job_id"] == args.job_id
+        and body_grant["author_role"] == row["target_role"]
+        and row["status"] in {"open", "blocked", "in_progress"},
+        "managed_header_writable": False,
+    } if body_grant else None
+    payload["write_enforcement"] = "declaration_only_no_filesystem_sandbox"
     payload["depends_on"] = dependencies
     payload["depends_on_gates"] = gates
     payload["failure_reviews"] = failures
@@ -5894,6 +6709,7 @@ def command_handoff_show(args: argparse.Namespace) -> int:
     payload["blocking_context"] = blocking_context_for_status(
         row["completion_blocking"], outcome_crs
     )
+    payload["milestone_id"] = milestone["milestone_id"] if milestone else ""
     if corrections:
         payload["effective_related_commit"] = corrections[-1]["corrected_commit"]
         payload["effective_commit_resolution"] = corrections[-1]["commit_resolution"]
@@ -5909,6 +6725,11 @@ def command_handoff_show(args: argparse.Namespace) -> int:
         "title",
         "target_role",
         "workstream",
+        "milestone_id",
+        "write_paths",
+        "write_declaration",
+        "cr_body_grant",
+        "write_enforcement",
         "attempt",
         "claimed_by",
         "source_ref",
@@ -5943,6 +6764,37 @@ def command_handoff_show(args: argparse.Namespace) -> int:
                 else ",".join(value)
             )
         print(f"{key}: {'' if value is None else value}")
+    return 0
+
+
+def command_handoff_declare_writes(args: argparse.Namespace) -> int:
+    reason = args.reason.strip()
+    if not reason:
+        raise SystemExit("ERROR: --reason cannot be blank")
+    with connect(args.db) as con:
+        init_schema(con)
+        begin_immediate(con)
+        actor_role = require_permission(con, args.role, "handoff.register")
+        boundaries.require_owner(con, actor_role, responsible_agent_value(con, args, actor_role), execution=False)
+        job = con.execute("select target_role,status from handoff_jobs where job_id=?", (args.job_id,)).fetchone()
+        if not job:
+            raise SystemExit(f"ERROR: unknown job: {args.job_id}")
+        if job["status"] not in {"open", "blocked", "failed"}:
+            raise SystemExit("ERROR: write declarations may change only for pending or failed handoffs; existing claims and history are preserved")
+        writes = boundaries.validate_writes(con, job["target_role"], args.write_path or [])
+        if args.cr_body:
+            cr = con.execute("select * from change_requests where cr_id=?", (args.cr_body,)).fetchone()
+            linked = con.execute("select 1 from cr_handoffs where job_id=? and cr_id=? and kind='revision'", (args.job_id, args.cr_body)).fetchone()
+            if not cr or not linked or cr["author_role"] != job["target_role"] or cr["status"] != "revision_requested" or cr["active_revision_job_id"] != args.job_id:
+                raise SystemExit("ERROR: --cr-body requires the current author-role revision handoff for that CR")
+        con.execute("insert into handoff_write_paths(job_id,write_paths) values (?,?) on conflict(job_id) do update set write_paths=excluded.write_paths", (args.job_id, json.dumps(writes)))
+        con.execute("delete from handoff_cr_body_grants where job_id=?", (args.job_id,))
+        if args.cr_body:
+            con.execute("insert into handoff_cr_body_grants(job_id,cr_id) values (?,?)", (args.job_id, args.cr_body))
+        event(con, "write_declaration_updated", job_id=args.job_id, actor_role=actor_role,
+              message=f"paths={json.dumps(writes)} cr_body={args.cr_body or ''}; {reason}")
+        con.commit()
+    print(f"Declared writes for {args.job_id}")
     return 0
 
 
@@ -6234,10 +7086,17 @@ def command_next(args: argparse.Namespace) -> int:
     with connect(args.db) as con:
         init_schema(con)
         role = resolve_role(con, args.role)
+        agent_id = agent_id or boundaries.owner_agent(con, role)
         if not getattr(args, "quiet", False):
             warn_agent_session_role(con, role, agent_id)
         if getattr(args, "explain", False):
             explain_agent_eligibility(con, role, agent_id)
+        if not boundaries.eligible(con, role, agent_id):
+            if not getattr(args, "quiet", False):
+                print(f"No ready jobs: role {role} has another responsible agent.")
+            return 1
+        milestone_shift_active = 1 if active_shift_scope(con, role) else 0
+        hybrid_global_active = 1 if active_global_shift(con) else 0
         row = con.execute(
             """
             select job_id, title, workstream
@@ -6251,10 +7110,25 @@ def command_next(args: argparse.Namespace) -> int:
                     and route.workstream = job.workstream
                 )
               )
+              and (
+                not exists (
+                  select 1 from milestone_handoffs link where link.job_id = job.job_id
+                )
+                or exists (
+                  select 1
+                  from milestone_handoffs link
+                  join milestones milestone on milestone.milestone_id = link.milestone_id
+                  where link.job_id = job.job_id and milestone.status = 'open'
+                    and (
+                      (milestone.execution_mode = 'milestone' and ? = 1)
+                      or (milestone.execution_mode = 'hybrid' and ? = 1)
+                    )
+                )
+              )
             order by created_at, job_id
             limit 1
             """,
-            (role, agent_id),
+            (role, agent_id, milestone_shift_active, hybrid_global_active),
         ).fetchone()
     if not row:
         if not getattr(args, "quiet", False):
@@ -6307,8 +7181,10 @@ def command_claim(args: argparse.Namespace) -> int:
         if stopped:
             reason = f" reason={stopped['reason']}" if stopped["reason"] else ""
             raise SystemExit(f"ERROR: role {role} is stopped by {stopped['scope']}.{reason}")
-        claimant = claimed_by_value(args, role)
+        require_milestone_active_shift(con, args.job_id, role)
+        claimant = responsible_agent_value(con, args, role)
         require_workstream_assignment(con, claimant, role, row["workstream"])
+        boundaries.validate_handoff(con, role, args.job_id)
         require_agent_capacity(con, claimant, handoff_id=args.job_id)
         apply_workspace_policy(
             con,
@@ -6362,6 +7238,7 @@ def command_finish(args: argparse.Namespace) -> int:
         init_schema(con)
         begin_immediate(con)
         role = resolve_role(con, args.role)
+        boundaries.require_owner(con, role, responsible_agent_value(con, args, role))
         row = con.execute(
             "select status, target_role, claimed_by from handoff_jobs where job_id = ?",
             (args.job_id,),
@@ -6464,6 +7341,7 @@ def command_fail(args: argparse.Namespace) -> int:
         init_schema(con)
         begin_immediate(con)
         role = resolve_role(con, args.role)
+        boundaries.require_owner(con, role, responsible_agent_value(con, args, role))
         row = con.execute("select * from handoff_jobs where job_id = ?", (args.job_id,)).fetchone()
         if not row:
             raise SystemExit(f"ERROR: unknown job: {args.job_id}")
@@ -6794,7 +7672,8 @@ def command_cancel_ack(args: argparse.Namespace) -> int:
             raise SystemExit(
                 f"ERROR: job is not cancel_requested: {args.job_id} status={row['status']}"
             )
-        claimant = claimed_by_value(args, role)
+        claimant = responsible_agent_value(con, args, role)
+        boundaries.require_owner(con, role, claimant)
         if row["claimed_by"] and row["claimed_by"] != claimant:
             raise SystemExit(
                 f"ERROR: cancellation must be acknowledged by claimant {row['claimed_by']}, not {claimant}"
@@ -6986,6 +7865,17 @@ def notification_candidate_rows(
                 "model": "",
             }
         ]
+    if not milestone_shift_active_for_job(con, job["job_id"], job["target_role"]):
+        return [
+            {
+                **base,
+                "state": "outside_shift",
+                "agent_id": "",
+                "host": "",
+                "thread_id": "",
+                "model": "",
+            }
+        ]
     sessions = con.execute(
         """
         select agent_id, host, thread_id, model
@@ -7159,12 +8049,21 @@ def next_notification_delivery_attempt(
     return int(row["next_attempt"])
 
 
-def require_notification_shift(con: sqlite3.Connection, role: str) -> None:
+def require_notification_shift(
+    con: sqlite3.Connection,
+    role: str,
+    job_id: str = "",
+) -> None:
     stopped = get_stop_control(con, role)
     if stopped:
         raise SystemExit(
             f"ERROR: notification target role is outside shift: role={role} "
             f"scope={stopped['scope']} reason={stopped['reason'] or ''}"
+        )
+    if job_id and not milestone_shift_active_for_job(con, job_id, role):
+        raise SystemExit(
+            f"ERROR: milestone notification target role has no active finite shift: "
+            f"role={role} job={job_id}"
         )
 
 
@@ -7202,6 +8101,7 @@ def command_notify_record(args: argparse.Namespace) -> int:
             recipient_agent_id,
             recipient["role_id"],
             job["workstream"],
+            execution=False,
         )
         if sender["session_id"] == recipient["session_id"]:
             raise SystemExit("ERROR: opt-in notification requires a different recipient session")
@@ -7217,7 +8117,7 @@ def command_notify_record(args: argparse.Namespace) -> int:
                 "'baton notify retry' recovery path"
             )
         if args.status == "sent":
-            require_notification_shift(con, job["target_role"])
+            require_notification_shift(con, job["target_role"], args.job_id)
             require_agent_capacity(con, recipient_agent_id, handoff_id=args.job_id)
             if job["status"] not in {"open", "in_progress"}:
                 raise SystemExit(
@@ -7378,7 +8278,7 @@ def command_notify_retry(args: argparse.Namespace) -> int:
                 f"ERROR: notification is not stale: age_seconds={age_seconds} "
                 f"stale_after_seconds={stale_seconds}"
             )
-        require_notification_shift(con, job["target_role"])
+        require_notification_shift(con, job["target_role"], args.job_id)
         recipient_agent_id = str(original["recipient_agent_id"])
         recipient = active_agent_session(con, recipient_agent_id)
         if not recipient or recipient["session_id"] != original["recipient_session_id"]:
@@ -7396,6 +8296,7 @@ def command_notify_retry(args: argparse.Namespace) -> int:
             recipient_agent_id,
             recipient["role_id"],
             job["workstream"],
+            execution=False,
         )
         if sender["session_id"] == recipient["session_id"]:
             raise SystemExit("ERROR: opt-in notification requires a different recipient session")
@@ -8150,6 +9051,7 @@ def build_parser() -> argparse.ArgumentParser:
             "BATON_WORKSPACE_ROOT or current directory"
         ),
     )
+    parser.add_argument("--execution-token", default=os.environ.get("BATON_EXECUTION_TOKEN", ""), help="cooperative role execution reservation token; not an authentication credential")
     parser.add_argument("--agent-id-file", default="", help="local non-shared agent identity file")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -8246,6 +9148,16 @@ def build_parser() -> argparse.ArgumentParser:
     handoff_show.add_argument("job_id")
     handoff_show.add_argument("--format", choices=("text", "json"), default="text")
     handoff_show.set_defaults(func=command_handoff_show)
+    declare_writes = handoff_sub.add_parser("declare-writes", help="explicitly review a pending handoff's write contract; no inferred legacy grants")
+    declare_writes.add_argument("job_id")
+    declare_writes.add_argument("--role", required=True, help="role with handoff.register permission")
+    declare_writes.add_argument("--agent-id", default="")
+    declare_writes.add_argument("--reason", required=True)
+    declaration = declare_writes.add_mutually_exclusive_group(required=True)
+    declaration.add_argument("--write-path", action="append", default=[])
+    declaration.add_argument("--read-only", action="store_true")
+    declaration.add_argument("--cr-body", default="", metavar="CR_ID", help="body-only grant for this CR's current revision handoff")
+    declare_writes.set_defaults(func=command_handoff_declare_writes)
     handoff_list = handoff_sub.add_parser("list", help="list handoffs with optional role and status filters")
     handoff_list.add_argument("--role", default="")
     handoff_list.add_argument("--status", choices=tuple(sorted(STATUSES)), default="")
@@ -8285,6 +9197,62 @@ def build_parser() -> argparse.ArgumentParser:
     handoff_successors.add_argument("job_id", help="upstream handoff")
     handoff_successors.add_argument("--format", choices=("text", "json"), default="text")
     handoff_successors.set_defaults(func=command_handoff_successors)
+
+    milestone = sub.add_parser(
+        "milestone",
+        help="manage bounded project milestones",
+        description=(
+            "Manage the single open project milestone. Milestone handoffs require an active "
+            "finite shift, and closing the milestone atomically stops the global shift."
+        ),
+    )
+    milestone_sub = milestone.add_subparsers(dest="milestone_command", required=True)
+    milestone_create = milestone_sub.add_parser("create", help="create the project milestone")
+    milestone_create.add_argument("--title", required=True)
+    milestone_create.add_argument("--role", required=True)
+    milestone_create.add_argument(
+        "--mode",
+        choices=("milestone", "hybrid"),
+        default="milestone",
+        help="completion boundary; default: milestone",
+    )
+    milestone_create.add_argument(
+        "--duration",
+        default="",
+        help="global deadline duration for --mode hybrid, such as 4h",
+    )
+    milestone_create.set_defaults(func=command_milestone_create)
+    milestone_list = milestone_sub.add_parser("list", help="list project milestones")
+    milestone_list.add_argument("--status", choices=("open", "completed"), default="")
+    milestone_list.add_argument("--format", choices=("text", "json"), default="text")
+    milestone_list.set_defaults(func=command_milestone_list)
+    milestone_show = milestone_sub.add_parser("show", help="show a milestone and audit events")
+    milestone_show.add_argument("milestone_id")
+    milestone_show.add_argument("--format", choices=("text", "json"), default="text")
+    milestone_show.set_defaults(func=command_milestone_show)
+    milestone_status = milestone_sub.add_parser(
+        "status",
+        help="show milestone closure readiness; exit 2 means blocked",
+    )
+    milestone_status.add_argument("milestone_id")
+    milestone_status.add_argument("--format", choices=("text", "json"), default="text")
+    milestone_status.set_defaults(func=command_milestone_status)
+    milestone_close = milestone_sub.add_parser(
+        "close",
+        help="check or close a milestone; closure stops the global shift",
+    )
+    milestone_close.add_argument("milestone_id")
+    milestone_close.add_argument(
+        "--check",
+        action="store_true",
+        help="perform a read-only closure readiness check",
+    )
+    milestone_close.add_argument("--role", default="")
+    milestone_close.add_argument("--evidence", default="")
+    milestone_close.add_argument("--end-shift", choices=("all",), default="")
+    milestone_close.add_argument("--format", choices=("text", "json"), default="text")
+    milestone_close.set_defaults(func=command_milestone_close)
+
     sub.add_parser("promote-ready", help="promote dependency-ready handoffs").set_defaults(
         func=command_promote_ready,
         actor_role="sm",
@@ -8293,6 +9261,13 @@ def build_parser() -> argparse.ArgumentParser:
     role = sub.add_parser("role", help="manage roles, aliases, and permissions")
     role_sub = role.add_subparsers(dest="role_command", required=True)
     role_sub.add_parser("list").set_defaults(func=command_role_list)
+    boundary_set = role_sub.add_parser("boundary-set", help="declare one responsible agent and non-overlapping relative write paths")
+    boundary_set.add_argument("role_id")
+    boundary_set.add_argument("--agent-id", required=True)
+    boundary_set.add_argument("--scope", required=True)
+    boundary_set.add_argument("--write-path", action="append", default=[])
+    boundary_set.set_defaults(func=command_role_boundary_set)
+    role_sub.add_parser("boundary-list", help="read-only responsibility and declared write scope audit").set_defaults(func=command_role_boundary_list)
     role_add = role_sub.add_parser("add")
     role_add.add_argument("role_id")
     role_add.add_argument("--display-name", default="")
@@ -8323,6 +9298,19 @@ def build_parser() -> argparse.ArgumentParser:
     agent_init.add_argument("--force", action="store_true")
     agent_init.set_defaults(func=command_agent_init)
     agent_sub.add_parser("show").set_defaults(func=command_agent_show)
+    execution_acquire = agent_sub.add_parser("execution-acquire", help="reserve a role execution slot; no expiry or automatic takeover")
+    execution_acquire.add_argument("--role", required=True)
+    execution_acquire.add_argument("--agent-id", default="")
+    execution_acquire.add_argument("--device-id", required=True)
+    execution_acquire.add_argument("--session-id", required=True)
+    execution_acquire.add_argument("--process-id", required=True)
+    execution_acquire.set_defaults(func=command_agent_execution_acquire)
+    execution_release = agent_sub.add_parser("execution-release", help="release a drained slot after operator-confirmed process stop")
+    execution_release.add_argument("--role", required=True)
+    execution_release.add_argument("--token", required=True)
+    execution_release.add_argument("--stopped-evidence", required=True)
+    execution_release.set_defaults(func=command_agent_execution_release)
+    agent_sub.add_parser("execution-list", help="read-only process reservation audit, not OS liveness").set_defaults(func=command_agent_execution_list)
     agent_workstream_add = agent_sub.add_parser(
         "workstream-add",
         help="register an agent for a specialized route within a role",
@@ -8383,6 +9371,12 @@ def build_parser() -> argparse.ArgumentParser:
     register.add_argument("--title", required=True)
     register.add_argument("--role", required=True)
     register.add_argument("--workstream", default="")
+    register.add_argument("--write-path", action="append", default=[], help="declared literal relative write path inside target role boundary; omission declares read-only")
+    register.add_argument(
+        "--milestone",
+        default="",
+        help="open milestone that requires this handoff; omitted handoffs keep legacy behavior",
+    )
     register.add_argument("--source-ref", default="")
     register.add_argument("--objective", required=True)
     register.add_argument("--exit-criteria", required=True)
@@ -8465,11 +9459,13 @@ def build_parser() -> argparse.ArgumentParser:
     cr_submit = cr_sub.add_parser("submit")
     cr_submit.add_argument("cr_id")
     cr_submit.add_argument("--role", required=True)
+    cr_submit.add_argument("--claimed-by", default="")
     cr_submit.set_defaults(func=command_cr_submit)
 
     cr_resubmit = cr_sub.add_parser("resubmit")
     cr_resubmit.add_argument("cr_id")
     cr_resubmit.add_argument("--role", required=True)
+    cr_resubmit.add_argument("--claimed-by", default="")
     cr_resubmit.add_argument("--evidence", default="")
     cr_resubmit.set_defaults(func=command_cr_resubmit)
 
@@ -8495,6 +9491,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cr_seal.add_argument("cr_id", metavar="CR_ID")
     cr_seal.add_argument("--role", required=True)
+    cr_seal.add_argument("--claimed-by", default="")
     cr_seal.add_argument("--evidence", required=True)
     cr_seal.set_defaults(func=command_cr_seal)
 
@@ -8539,8 +9536,10 @@ def build_parser() -> argparse.ArgumentParser:
     cr_create_handoff = cr_sub.add_parser("create-handoff")
     cr_create_handoff.add_argument("cr_id")
     cr_create_handoff.add_argument("--by-role", required=True)
+    cr_create_handoff.add_argument("--claimed-by", default="", help="reviewer identity, not target worker identity")
     cr_create_handoff.add_argument("--role", required=True)
     cr_create_handoff.add_argument("--workstream", default="")
+    cr_create_handoff.add_argument("--write-path", action="append", default=[], help="declared write paths inside target role boundary; default read-only")
     cr_create_handoff.add_argument("--title", required=True)
     cr_create_handoff.add_argument("--objective", required=True)
     cr_create_handoff.add_argument("--exit-criteria", required=True)
@@ -8555,6 +9554,7 @@ def build_parser() -> argparse.ArgumentParser:
     cr_link_handoff.add_argument("cr_id")
     cr_link_handoff.add_argument("job_id")
     cr_link_handoff.add_argument("--role", required=True)
+    cr_link_handoff.add_argument("--claimed-by", default="")
     cr_link_handoff.add_argument("--reason", required=True)
     cr_link_handoff.set_defaults(func=command_cr_link_handoff)
 
@@ -8566,12 +9566,14 @@ def build_parser() -> argparse.ArgumentParser:
     cr_supersede_handoff.add_argument("retired_job_id", metavar="CANCELLED_JOB_ID")
     cr_supersede_handoff.add_argument("--replacement", dest="replacement_job_id", required=True)
     cr_supersede_handoff.add_argument("--role", required=True)
+    cr_supersede_handoff.add_argument("--claimed-by", default="")
     cr_supersede_handoff.add_argument("--reason", required=True)
     cr_supersede_handoff.set_defaults(func=command_cr_supersede_handoff)
 
     cr_mark_implemented = cr_sub.add_parser("mark-implemented")
     cr_mark_implemented.add_argument("cr_id")
     cr_mark_implemented.add_argument("--role", required=True)
+    cr_mark_implemented.add_argument("--claimed-by", default="")
     cr_mark_implemented.add_argument("--evidence", required=True)
     cr_mark_implemented.set_defaults(func=command_cr_mark_implemented)
 
@@ -8959,6 +9961,7 @@ def main() -> int:
     if argv and argv[0] == "help":
         argv = [*argv[1:], "--help"]
     args = parser.parse_args(argv)
+    boundaries.set_execution_token(args.execution_token)
     args.db_explicit = bool(os.environ.get("BATON_DB")) or any(
         token == "--db" or token.startswith("--db=") for token in argv
     )

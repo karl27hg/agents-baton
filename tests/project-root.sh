@@ -18,7 +18,7 @@ mkdir -p "$PROJECT_A/nested/work"
   cd "$PROJECT_A/nested/work"
   "$CLI" status >/dev/null
   "$CLI" project info | grep "project_root: $PROJECT_A" >/dev/null
-  "$CLI" project info | grep 'schema_version: 15' >/dev/null
+  "$CLI" project info | grep 'schema_version: 19' >/dev/null
   "$CLI" project info | grep 'last_migrated_with_baton_version:' >/dev/null
   "$REPORT" summary | grep 'Handoffs:' >/dev/null
   "$CLI" agent init --role planning --agent-id planning-root-test >/dev/null
@@ -97,7 +97,11 @@ import sqlite3
 import sys
 
 with sqlite3.connect(sys.argv[1]) as con:
-    con.execute("delete from schema_migrations where version in (5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)")
+    con.execute("drop table if exists handoff_cr_body_grants")
+    con.execute("drop table if exists role_executions")
+    con.execute("drop table if exists role_boundaries")
+    con.execute("drop table if exists handoff_write_paths")
+    con.execute("delete from schema_migrations where version in (5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19)")
     con.execute("drop table notification_observations")
     con.execute("drop table handoff_outcome_crs")
     con.execute("drop table handoff_notifications")

@@ -4,7 +4,7 @@ English (primary) | [한국어 안내](README.ko.md)
 
 English documentation is the canonical source for behavior and command semantics. The Korean guide provides an overview and navigation to the canonical documents; when the two differ, follow the English document and the installed CLI help.
 
-Baton is a SQLite-backed CLI for coordinating role handoffs, CR review, bounded waits, and shift controls between Codex app agents working in the same repository.
+Baton is a SQLite-backed CLI for coordinating role handoffs, CR review, bounded waits, finite shifts, and optional milestone closure between Codex app agents working in the same repository.
 
 It is designed for use in the Codex app, where multiple role-oriented agents may need a shared local workflow state while working in the same repository.
 
@@ -20,9 +20,10 @@ Minimum runtime requirements:
 
 Supported operating systems:
 
-- macOS and Linux are the intended targets.
-- Other Unix-like systems should work if Python 3.10+ and SQLite support are available.
-- Windows is not currently tested.
+- macOS and Linux are the intended targets. The repository test suite is currently run on macOS with Python 3.12.
+- WSL2 is an expected-compatible Linux environment but is not yet part of the automated test matrix. Keep the project and `.baton/baton.sqlite3` inside the WSL Linux filesystem, such as `~/projects`; avoid `/mnt/c`, network shares, and host-synchronized folders for an active SQLite database.
+- Other Unix-like systems should work if Python 3.10+ and SQLite support are available, but they are not verified release targets.
+- Native Windows and WSL1 are not currently tested or supported. Use WSL2 when Baton must run on a Windows host.
 
 No third-party Python packages are required.
 
@@ -36,8 +37,6 @@ The shell tests require additional Unix command-line tools:
 - `grep`
 - `sed`
 - `sleep`
-
-This repository is currently tested on macOS with Python 3.12.
 
 ## Quick Start
 
@@ -423,7 +422,7 @@ bin/baton role alias-add fe frontend
 bin/baton next --role fe
 ```
 
-Workflow permissions are stored separately from role membership. `sm` is seeded with all CR permissions, `handoff.cancel`, `handoff.register`, `handoff.evidence_correct`, `notification.observe`, emergency `gate.manage`, and `workspace.override` authority. New projects also give `planning` the registration, cancellation, evidence-correction, notification-observation, and CR review permissions required to decide failed or blocking completion outcomes. Schema v7 upgrades preserve existing registration behavior by granting `handoff.register` to every active role already present; an SM can revoke compatibility grants afterward. Schema v15 grants the newly introduced `notification.observe` only to `sm` and `planning`.
+Workflow permissions are stored separately from role membership. `sm` is seeded with all CR permissions, `handoff.cancel`, `handoff.register`, `handoff.evidence_correct`, `notification.observe`, `milestone.create`, `milestone.close`, emergency `gate.manage`, and `workspace.override` authority. New projects also give `planning` the registration, cancellation, evidence-correction, notification-observation, CR review, and milestone permissions needed to decide whether the planned activity set is complete. Milestone closure is an operational planning decision, not user acceptance or release approval. Schema v7 upgrades preserve existing registration behavior by granting `handoff.register` to every active role already present; an SM can revoke compatibility grants afterward. Schema v15 grants `notification.observe` only to `sm` and `planning`; schema v16 grants the milestone permissions only to `sm` and `planning`.
 
 ```bash
 bin/baton role permission-list sm
@@ -434,6 +433,8 @@ bin/baton role permission-add architecture handoff.cancel
 bin/baton role permission-add architecture handoff.register
 bin/baton role permission-add architecture handoff.evidence_correct
 bin/baton role permission-add architecture notification.observe
+bin/baton role permission-add architecture milestone.create
+bin/baton role permission-add architecture milestone.close
 bin/baton role permission-add architecture gate.manage
 bin/baton role permission-add architecture workspace.override
 bin/baton role permission-remove sm cr.approve
@@ -486,7 +487,7 @@ Identity resolution order for `claim`:
 1. `--claimed-by`
 2. `BATON_AGENT_ID`
 3. `--agent-id-file` or `BATON_AGENT_ID_FILE`
-4. role name
+4. bound responsible agent, or the role name only while the role is unbound
 
 Use `agent init` only as a local convenience for storing the selected profile name:
 
@@ -501,11 +502,11 @@ The default identity file is ignored by git:
 .baton/agent-id
 ```
 
-If multiple agents share one workspace, do not let them share the same default identity file unless they intentionally represent the same profile. In that case, use `--claimed-by` or `BATON_AGENT_ID` with the assigned profile name for each agent.
+Different project roles must use different responsible identities. In a shared workspace, use explicit `--claimed-by` or `BATON_AGENT_ID` for each role rather than sharing one default identity file. Reuse an identity only to resume the same responsibility, not to add another responsible agent.
 
 ### Workstream Routing
 
-`role` is the authorization boundary. An optional `workstream` narrows a handoff or CR review to agents that registered the matching specialization within that role. This avoids creating many near-duplicate roles such as separate integration roles for API, UI, and migrations.
+`role` is the authorization boundary. An optional `workstream` narrows a handoff or CR review to agents that registered the matching specialization within that role. Parallel independent responsibilities now use distinct roles with non-overlapping write boundaries.
 
 ```bash
 bin/baton role add integration --display-name "Integration"
@@ -522,9 +523,9 @@ bin/baton register \
   --exit-criteria "Compatibility evidence is recorded."
 ```
 
-Use stable domain names for workstreams, not agent names. A handoff without `--workstream` remains eligible to every agent in its target role for backward compatibility. `next`, `wait`, `watch`, and CR review waiting use `--agent-id`, `BATON_AGENT_ID`, or the local identity file to match specialized work.
+Use stable domain names for workstreams, not agent names. A handoff without `--workstream` is eligible only to its role’s responsible agent. `next`, `wait`, `watch`, and CR review waiting use `--agent-id`, `BATON_AGENT_ID`, or the local identity file to match specialized work.
 
-Use `next --explain` when a ready queue appears empty. It reports the resolved agent, requested and active-session roles, workstream exclusions, and current ownership. A session-role mismatch is an advisory warning rather than a rejection because Baton permits explicitly authorized multi-role operation.
+Use `next --explain` when a ready queue appears empty. It reports the resolved agent, requested and active-session roles, workstream exclusions, and current ownership. A session-role mismatch is reported for diagnosis; responsibility mismatch rejects claims.
 
 Baton permits one active claimed handoff or submitted CR review per concrete agent identity. Finish, fail, cancel, decide, or release the current unit before claiming another. This is a workflow capacity guard, not a promise that source changes are conflict-free.
 
@@ -635,7 +636,7 @@ Baton remains Git-independent. Add a shared `baton.toml` only when the project s
 
 ```toml
 [baton]
-required_version = ">=0.6.0.dev0,<0.7"
+required_version = ">=0.6.0.dev0,<0.8"
 
 [vcs]
 provider = "git"
@@ -661,7 +662,7 @@ See [Optional Git Workspace Integration](docs/git-integration.md) for policy sem
 
 Before registering concurrent handoffs, the planning agent must follow `docs/planner-prompt.md`. Work is parallel only when inputs, write sets, contracts, shared state, and accepted completion order are independent. Otherwise, register the upstream work first and use `--depends-on`, or use a named Gate when the predecessor is not known yet. Baton enforces declared edges and atomic claims but cannot infer missing dependencies or source-level conflicts.
 
-When the planner must reconcile worker results later, it registers a final planning-role handoff that depends on every required worker job. This returns work to the planning role, not necessarily the same agent instance, so the follow-up contract must contain all required context. Use a Gate when the predecessor set is still changing, and return to `watch` after registration instead of ending the planner shift.
+When the planner must reconcile worker results later, it registers a final planning-role handoff that depends on every required worker job. This returns work to the planning role, the same responsible agent identity, possibly in a new runtime session, so the follow-up contract must contain all required context. Use a Gate when the predecessor set is still changing, and return to `watch` after registration instead of ending the planner shift.
 
 Register a ready handoff:
 
@@ -809,6 +810,55 @@ bin/baton cancel-withdraw HO-YYYY-MM-DD-001 \
 ```
 
 The claimant resumes only after `handoff show` reports `in_progress`; it does not claim the job again. A cancellation linked to a cancelled or superseded CR cannot be withdrawn because its implementation source is retired. The acknowledgement finalizes cancellation and recursively cancels blocked descendants. Use `cancel --force` only when the claimant cannot acknowledge, and record that reason. Independent queue branches remain unchanged. `stop` controls wait loops and does not cancel jobs.
+
+## Milestones And Finite Shifts
+
+A project may keep one `open` milestone as an explicit completion boundary. Milestones are optional; existing handoffs registered without `--milestone` retain their previous behavior. Schema v17 distinguishes `milestone` mode, which has no project hard deadline, from `hybrid` mode, where approved closure and a global shift deadline race as execution boundaries. Every linked handoff still requires a finite operational shift so an agent cannot run indefinitely.
+
+Create a milestone, start a bounded shift, and attach required handoffs:
+
+```bash
+bin/baton milestone create --title "M4 planned activities" --role planning
+bin/baton shift start --all                       # default: 4h
+bin/baton register \
+  --title "M4 implementation" \
+  --role backend \
+  --milestone MS-YYYY-MM-DD-001 \
+  --objective "Implement the accepted M4 scope." \
+  --exit-criteria "Required implementation and tests pass."
+```
+
+The default `milestone` mode has no project hard deadline. Its finite shift is an operational lease: expiry pauses new work while leaving the milestone open. To make time and milestone completion joint boundaries, create a hybrid milestone; creation and the global shift start commit together:
+
+```bash
+bin/baton milestone create \
+  --title "M4 planned activities" \
+  --role planning \
+  --mode hybrid \
+  --duration 4h
+```
+
+Do not pass `--duration` to `--mode milestone`. Time-only execution remains the existing shift workflow without an active milestone. All linked handoffs are required. A `cancelled`, failed, blocked, open, or in-progress linked handoff prevents closure. Closure is also blocked by pending Gates, unresolved failure reviews, non-implemented official implementation CRs, or finished blocking outcomes whose linked CR set is not fully implemented.
+
+Inspect closure readiness without changing SQLite state:
+
+```bash
+bin/baton milestone list
+bin/baton milestone show MS-YYYY-MM-DD-001
+bin/baton milestone status MS-YYYY-MM-DD-001
+bin/baton milestone close MS-YYYY-MM-DD-001 --check
+```
+
+`milestone status` and `milestone close --check` print `READY_FOR_PLANNER_CLOSE` and return exit `0` when mechanically ready, or exit `2` with explicit blockers otherwise. An empty queue is not milestone completion. The planning LLM must compare the registered plan, handoff evidence, CRs, and Gates before deciding that the planned activity set is complete. This decision does not claim that the product is accepted or ready to deploy; user validation remains separate.
+
+```bash
+bin/baton milestone close MS-YYYY-MM-DD-001 \
+  --role planning \
+  --evidence "All registered implementation and validation activities completed." \
+  --end-shift all
+```
+
+Actual closure requires `milestone.close` and the explicit `--end-shift all` boundary. `planning` and `sm` receive that permission by default; worker roles do not. Baton records milestone completion and the global stop in one `BEGIN IMMEDIATE` transaction, so the planning agent must close early instead of consuming unused shift time when the plan is complete. In `hybrid` mode, close succeeds only while the global shift is active; if its deadline wins, the milestone stays `open` until an authorized operator explicitly extends or restarts `all` and reassesses it. In `milestone` mode, an operational shift expiry pauses new linked work but does not prevent an authorized closer from recording already-established planned-activity completion. Work claimed before any expiry may still report completion. A milestone never extends its shift automatically. User review after closure may create a new CR and corrective milestone without rewriting the completed audit record.
 
 ## Named Gates
 
@@ -1050,6 +1100,8 @@ State-changing commands run inside `BEGIN IMMEDIATE` transactions:
 - `notify record`
 - `notify retry`
 - `register`
+- `milestone create`
+- `milestone close`
 - `gate create`
 - `gate release`
 - `gate cancel`
@@ -1093,6 +1145,10 @@ Read-only commands do not claim ownership:
 - `handoff list`
 - `handoff show`
 - `handoff successors`
+- `milestone list`
+- `milestone show`
+- `milestone status`
+- `milestone close --check`
 - `notify list`
 - `notify status`
 - `events`
@@ -1126,6 +1182,7 @@ tests/agent-id.sh
 tests/cr-flow.sh
 tests/gates.sh
 tests/workstream-routing.sh
+tests/role-boundaries.sh
 tests/rc4-operations.sh
 tests/rc5-evidence-outcomes.sh
 tests/rc6-cr-linkage.sh
@@ -1144,6 +1201,7 @@ tests/planner-watch.sh
 tests/guides.sh
 tests/help.sh
 tests/shift.sh
+tests/milestone-shift.sh
 tests/report.sh
 tests/update.sh
 tests/workspace-vcs.sh
@@ -1174,6 +1232,7 @@ bin/baton-report audit
 bin/baton-report audit --job HO-YYYY-MM-DD-001
 bin/baton-report audit --cr CR-YYYY-MM-DD-001
 bin/baton-report audit --gate planning-triage-complete
+bin/baton-report audit --milestone MS-YYYY-MM-DD-001
 bin/baton-report audit --role frontend
 bin/baton-report audit --format json
 bin/baton-report audit --format csv
@@ -1186,7 +1245,7 @@ bin/baton-report summary
 bin/baton-report summary --format json
 ```
 
-The summary includes handoff lifecycle, structured completion outcome, cumulative blocking outcome, CR, Gate, and failure-review counts. RC7 preserves `blocking` and JSON `blocking_outcomes` as compatibility totals and adds relationship-aware `blocking_contexts`; these contexts describe recorded CR relationships, not an inferred risk-acceptance decision. Unresolved failure reviews appear as `pending`.
+The summary includes handoff lifecycle, structured completion outcome, cumulative blocking outcome, CR, Gate, milestone, and failure-review counts. RC7 preserves `blocking` and JSON `blocking_outcomes` as compatibility totals and adds relationship-aware `blocking_contexts`; these contexts describe recorded CR relationships, not an inferred risk-acceptance decision. Unresolved failure reviews appear as `pending`.
 
 ## Wait
 
@@ -1234,7 +1293,7 @@ Required agent loop:
 6. If the work cannot satisfy its exit criteria, use `fail`; never report unsuccessful work with `finish`.
 7. After `finish` or failure reporting, return to step 2 while the shift remains active.
 
-A blocked handoff is not returned by `next`. `finish` immediately promotes eligible direct successors, and Gate release does the same for its eligible dependents. A newly registered handoff starts as `open` when all declared predecessors are already finished. `wait`, `watch`, and `promote-ready` retain reconciliation for older or externally restored state. A failed upstream keeps descendants blocked until its approved retry finishes. If a required upstream handoff or Gate is cancelled, Baton recursively marks that blocked dependency branch as `cancelled`; unrelated branches remain active.
+A blocked handoff is not returned by `next`. An open milestone handoff is also omitted when the target role has no active finite global or role shift. `finish` immediately promotes eligible direct successors, and Gate release does the same for its eligible dependents. A newly registered handoff starts as `open` when all declared predecessors are already finished. `wait`, `watch`, and `promote-ready` retain reconciliation for older or externally restored state. A failed upstream keeps descendants blocked until its approved retry finishes. If a required upstream handoff or Gate is cancelled, Baton recursively marks that blocked dependency branch as `cancelled`; unrelated branches remain active.
 
 `--timeout 0` means wait forever, but that should be used only in explicit experiments. Normal workers must repeat bounded waits until their shift expires or a stop control is set.
 
@@ -1304,7 +1363,7 @@ Inspect shift state:
 bin/baton shift status --role frontend
 ```
 
-When a shift expires, Baton marks the matching control scope stopped. Future `wait`, `watch`, `cr wait-review`, and `claim` attempts stop or fail, while completion reporting for already-claimed work remains allowed unless cooperative cancellation was requested.
+When a shift expires, Baton marks the matching control scope stopped. Future `wait`, `watch`, `cr wait-review`, and `claim` attempts stop or fail, while completion reporting for already-claimed work remains allowed unless cooperative cancellation was requested. An open milestone is not completed, cancelled, or rejected by shift expiry. Restarting work requires an explicit authorized shift action; Baton never extends a milestone shift automatically.
 
 ## Stop And Resume
 
@@ -1381,3 +1440,48 @@ Token and auth files are stored under `.baton/gh/config/`, which is ignored by g
 ## License
 
 Baton is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+## Single Responsible Agent and Declared Write Boundaries (0.7.0.dev4)
+
+A project role has exactly one responsible agent identity, and one agent identity belongs to one role. This supersedes the earlier multiple-agent-per-role and multi-role-agent policy. Roles remain task-scope and permission boundaries. For parallel independent work, define distinct roles with non-overlapping declared write paths and explicit handoffs; serialize shared integration ownership. Workstreams may label domains handled by the same responsible agent, but cannot select additional agents within its role.
+
+Configure the contract before assigning source modifications:
+
+```bash
+baton role boundary-set backend --agent-id backend-main \
+  --scope "Backend implementation; UI and shared integration are excluded" \
+  --write-path src/backend
+baton role boundary-list
+baton register --title "Implement backend change" --role backend \
+  --objective "Implement the approved API change" \
+  --exit-criteria "Required checks and revision evidence are recorded" \
+  --write-path src/backend/api.py
+```
+
+`boundary-set` never replaces another responsible identity. Without explicit configuration, the first successful session registration, workstream registration, claim, or review decision binds the role to its agent, with no declared write paths. Role-only claim/report calls resolve to the bound owner when no explicit identity or identity file is supplied. Prefer explicit `BATON_AGENT_ID`. Blank scopes, traversal, absolute paths, globs, protected control paths, and write prefixes overlapping another role are rejected. Prefix comparison conservatively uses NFC Unicode normalization and case folding to reject case aliases on macOS; this may also reject case-distinct Linux paths. Empty write paths declare read-only work. `cr create-handoff --write-path` uses the same write declaration contract. Registration checks the paths against the role boundary and claim rechecks them after policy changes. Historical handoffs without a declaration are `legacy_undeclared` and cannot be newly claimed until authorized `handoff declare-writes` review. Explicit empty declarations are `read_only`; no historical grant is inferred. Boundaries cannot change while the role owns active work or an execution reservation.
+
+These are hard checks on Baton metadata/transitions, not a filesystem sandbox. Baton cannot prevent shell commands, symlink aliases, direct database edits, or an independently running CLI from writing files. Protected control-path rejection only rejects delegation declarations. `scope` is an operator-readable task contract, not semantic verification or a read-access control. Actual file protection requires an executor with isolated workspaces and OS-enforced access; that executor is not implemented here.
+
+For cooperative multi-device execution, reserve a role slot before starting its CLI process:
+
+```bash
+baton agent execution-acquire --role backend --agent-id backend-main \
+  --device-id mac-mini --session-id cli-session-1 --process-id process-instance-1
+# Keep the returned token. Supply it before the subcommand, or via BATON_EXECUTION_TOKEN.
+baton --execution-token <token> claim HO-... --role backend --claimed-by backend-main
+baton --execution-token <token> finish HO-... --role backend --evidence "Required evidence"
+# After work is drained and an operator verifies the old process stopped:
+baton agent execution-release --role backend --token <token> \
+  --stopped-evidence "Old process stop verified"
+baton agent execution-list
+```
+
+Only one active slot per role can commit in the same authoritative project DB. Tokens fence claim, finish/fail/cancel acknowledgement, CR review ownership/decisions, session registration and workstream additions while a slot is active. Notification delivery records do not execute receiver work and do not require its token. Release rejects active handoffs/reviews and requires a matching token plus operator stop evidence. The slot never expires or automatically transfers; a later acquisition increments generation. Session/thread metadata and process/device identifiers are declarations, not OS liveness checks. A token is a cooperative reservation identifier, not authentication. Direct callers without a slot retain local operation, so this is not a guarantee that all CLI processes participate. A real cross-device adapter must use one authority and this reservation protocol; separate DB copies cannot coordinate.
+
+Restart/resume/device movement preserves `agent_id`, changes runtime process/device/session metadata as appropriate, and requires reconciliation and old-process stop before releasing/reacquiring. Both endpoint replacement and `agent session-end` are rejected while a reservation is active, even with its token; release first. Updating the same endpoint requires the matching token. There is no process-kill, expiry takeover, agent transfer, gateway, scheduler, or Codex invocation in this implementation.
+
+Migration 18 preserves unambiguous live identities and adds boundaries with empty write grants. Multiple identities in one role, or one identity in multiple roles, across active endpoints, workstream registrations, active handoffs or submitted review claims cause migration to fail transactionally with a conflict report. Nothing is deleted or merged. Keep the previous compatible Baton to drain/review conflicting project data; no automatic repair or direct DB editing is prescribed.
+
+## Delegation Safety (0.7.0.dev4)
+
+Schema 19 adds CR-body-only revision grants and distinguishes legacy undeclared handoffs from explicit read-only work. New CR review claims respect global/role stop and shift expiry; already-claimed decisions and release remain possible afterward. Reviewer and author submit/resubmit commands honor explicit identity, environment/file identity, then bound-owner fallback. Endpoint termination is blocked during an active execution reservation. Upgrade preflight rehearses migrations in memory and reports reservations and conflicts without leaking tokens. Read the [upgrade guide](docs/upgrade-guide.md) before migrating or revising project `AGENTS.md`. Automatic delegation, parent/child project management, and a server/gateway remain development plans, not available features.

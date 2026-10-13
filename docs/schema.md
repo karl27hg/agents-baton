@@ -15,10 +15,17 @@ Tables:
 - `roles`: canonical role definitions
 - `role_aliases`: alternate role names that resolve to canonical roles
 - `role_permissions`: workflow permissions granted to roles
+- `role_boundaries`: one responsible agent per role and declared write scope
+- `role_executions`: cooperative non-expiring role execution reservation
+- `handoff_write_paths`: explicit handoff write declarations
+- `handoff_cr_body_grants`: revision handoff grants scoped to one CR body
 - `handoff_jobs`: primary handoff records
 - `handoff_outcome_crs`: ordered CR relationships for completed outcomes
 - `handoff_evidence_corrections`: append-only corrections to completed commit evidence
 - `handoff_dependencies`: dependency edges between handoff jobs
+- `milestones`: optional project completion boundaries
+- `milestone_handoffs`: required handoffs attached to a milestone
+- `milestone_events`: milestone lifecycle and linkage audit log
 - `workflow_gates`: stable named barriers for future or manually resolved workflow stages
 - `gate_owners`: roles authorized to resolve or transfer each Gate
 - `handoff_gate_dependencies`: Gate requirements attached to handoff jobs
@@ -57,7 +64,7 @@ Columns:
 | `name` | `text` | yes | Stable migration name. |
 | `applied_at` | `text` | yes | UTC timestamp when the migration committed. |
 
-`baton migrate` creates a validated SQLite backup before running pending migrations, applicable seed updates, `PRAGMA quick_check`, and `PRAGMA foreign_key_check` in one transaction. Any failure rolls back schema changes, seed changes, and migration records together. Normal workflow commands reject pending migrations, and migration is refused while waiters, active handoffs, cancellation acknowledgements, or claimed submitted CR reviews remain active. Full default permissions are seeded only for a new or unversioned database; later migrations add only permissions introduced by that migration, preserving project-specific revocations.
+`baton migrate` creates a validated SQLite backup before running pending migrations, applicable seed updates, `PRAGMA quick_check`, and `PRAGMA foreign_key_check` in one transaction. Any failure rolls back schema changes, seed changes, and migration records together. Normal workflow commands reject pending migrations, and migration is refused while waiters, active handoffs, cancellation acknowledgements, claimed submitted CR reviews, or execution reservations remain active. Full default permissions are seeded only for a new or unversioned database; later migrations add only permissions introduced by that migration, preserving project-specific revocations.
 
 Known migrations:
 
@@ -77,9 +84,13 @@ Known migrations:
 13 completion_evidence
 14 notification_recovery
 15 outcome_links_and_notification_observations
+16 milestone_shift_boundaries
+17 execution_boundary_modes
+18 single_agent_role_boundaries
+19 delegation_safety_contracts
 ```
 
-`baton upgrade preflight` is a read-only operational check that can inspect a recognized older schema before the executable is replaced. It requires an explicit global stop and reports blocker object IDs. `baton migrate --check` then verifies that the database is at the latest known schema version after migration.
+`baton upgrade preflight` is a read-only operational check that can inspect a recognized older schema before the executable is replaced. It requires an explicit global stop, no active workflow or execution reservations, and successful in-memory migration rehearsal. It reports blocker object IDs, never reservation tokens. `baton migrate --check` then verifies that the database is at the latest known schema version after migration.
 
 ## `database_metadata`
 
@@ -205,8 +216,8 @@ Primary key:
 
 Seed permissions:
 
-- `sm` receives all CR permissions, `handoff.cancel`, `handoff.register`, `handoff.evidence_correct`, `notification.observe`, `gate.manage`, and `workspace.override` on `init` or the migration that introduces each permission.
-- `planning` receives the CR review permissions needed for failure and blocking-outcome decisions plus `handoff.cancel`, `handoff.register`, `handoff.evidence_correct`, and `notification.observe` in a new project.
+- `sm` receives all CR permissions, `handoff.cancel`, `handoff.register`, `handoff.evidence_correct`, `notification.observe`, `milestone.create`, `milestone.close`, `gate.manage`, and `workspace.override` on `init` or the migration that introduces each permission.
+- `planning` receives the CR review permissions needed for failure and blocking-outcome decisions plus `handoff.cancel`, `handoff.register`, `handoff.evidence_correct`, `notification.observe`, `milestone.create`, and `milestone.close` in a new project.
 - Migration 7 grants `handoff.register` to every active role already present in an upgraded project, preserving the registration access that was implicit before the permission existed. An SM may revoke those compatibility grants after reviewing project policy.
 
 Known permissions:
@@ -223,6 +234,8 @@ handoff.cancel
 handoff.register
 handoff.evidence_correct
 notification.observe
+milestone.create
+milestone.close
 gate.manage
 workspace.override
 ```
@@ -420,6 +433,28 @@ Each row records `job_id`, unique `cr_id`, failure role, reason, optional eviden
 | `resolved_at` | `text` | no | UTC resolution time. |
 | `resolution_message` | `text` | no | Required retry or cancellation reason. |
 
+## Milestone Tables
+
+`milestones` stores the optional planned-activity completion boundary. Schema v16 introduced the tables; schema v17 adds an explicit execution mode. At most one row may have `status=open`; completed milestones remain as audit history.
+
+| Column | Type | Required | Purpose |
+| --- | --- | --- | --- |
+| `milestone_id` | `text primary key` | yes | Stable `MS-YYYY-MM-DD-NNN` identifier. |
+| `title` | `text` | yes | Human-readable milestone scope. |
+| `status` | `text` | yes | `open` or `completed`. |
+| `execution_mode` | `text` | yes | `milestone` for no project hard deadline, or `hybrid` for an active global shift deadline plus milestone closure. Schema-16 rows migrate to `milestone`. |
+| `created_by_role` | `text` | yes | Role with `milestone.create`. |
+| `completion_evidence` | `text` | no | Explicit planned-activity completion evidence supplied at closure. |
+| `completed_by_role` | `text` | no | Role with `milestone.close`. |
+| `created_at` | `text` | yes | Creation timestamp. |
+| `completed_at` | `text` | no | Completion timestamp. |
+
+`milestone_handoffs` links a handoff to one milestone. `job_id` is unique across the table. Every link is required (`required=1`) and receives a stable positive `position`; optional work is intentionally not modeled yet. Existing handoffs are never linked by migration.
+
+`milestone_events` records `created`, `handoff_linked`, and `completed` events with actor, status transition, message, and timestamp. `baton-report audit --milestone` exposes this history read-only.
+
+Milestone closure uses the same mechanical assessment for `status`, `close --check`, and actual `close`. It requires at least one linked handoff; every linked handoff must be `finished`; all linked Gates must be `released`; failure reviews must be resolved; official implementation CRs must be `implemented`; and a blocking completion must have only implemented outcome CRs. Hybrid mode also requires an active finite `all` shift, so an expired or explicitly stopped global boundary blocks ordinary closure until an authorized restart or extension. A ready result is exposed as `READY_FOR_PLANNER_CLOSE`; the authorized planner LLM still verifies that the registered plan is complete. Successful close records planned-activity completion and stops the `all` control scope in the same transaction. It does not record user acceptance or release approval, and shift expiry does not itself change milestone status.
+
 ## Named Gate Tables
 
 `workflow_gates` stores stable names that can exist before a concrete predecessor handoff is created.
@@ -552,6 +587,8 @@ Wait behavior:
 Claim behavior:
 
 - `claim` checks the same controls before starting new work.
+- A handoff linked through `milestone_handoffs` additionally requires a future finite `all` or target-role shift. It is omitted by `next` and notification candidates when that boundary is absent.
+- An unlinked handoff retains the pre-v16 claim behavior for backward compatibility.
 - `finish` does not check shift controls, so already-claimed work can be reported after shift expiry. It rejects `cancel_requested`; review must either restore `in_progress` with `cancel-withdraw` or the claimant must use `cancel-ack` after cancellation is confirmed.
 
 ## `waiter_leases`
@@ -891,7 +928,7 @@ CLI identity resolution order:
 1. `--claimed-by`
 2. `BATON_AGENT_ID`
 3. `--agent-id-file` or `BATON_AGENT_ID_FILE`
-4. role name
+4. bound responsible agent, or the role name only while the role is unbound
 
 ## Lifecycle Example
 
@@ -943,3 +980,18 @@ gate release changes status to released and promotes eligible jobs transactional
 gate cancel changes status to cancelled and cancels only affected blocked branches
 gate_events records every ownership and lifecycle decision
 ```
+
+## Schema 18: single_agent_role_boundaries (0.7.0.dev3)
+
+- `role_boundaries`: role_id PRIMARY KEY/FK, agent_id UNIQUE, scope text, write_paths JSON text, created_at/updated_at. Exactly one responsible identity per bound role and one role per identity. First use binds an unbound role; writable paths default to empty.
+- `role_executions`: role_id PRIMARY KEY/FK, generation, nullable UNIQUE token, device_id/session_id/process_id, acquired_at/released_at. An active token is a non-expiring cooperative reservation; release clears only token and retains generation/runtime metadata. Not an OS process lease or security credential.
+- `handoff_write_paths`: job_id PRIMARY KEY/FK, write_paths JSON text. No historical write grant is inferred. Schema 19 distinguishes missing declarations from explicit empty read-only declarations.
+- Migration rejects conflicting live/routing identities transactionally and preserves all historical workflow/session rows. No automatic merge/deletion. Same DB authority is required for concurrency guarantees.
+
+## Schema 19: delegation_safety_contracts (0.7.0.dev4)
+
+- `handoff_cr_body_grants`: job_id PRIMARY KEY/FK to handoff_jobs, cr_id NOT NULL/FK to change_requests. The grant covers only that CR's editable body, not its managed header, DB, or a general write prefix.
+- Migration only adds the table. It does not backfill inferred grants, change existing workflow rows, or rewrite migrations 1-18. Missing `handoff_write_paths` means `legacy_undeclared`; an explicit empty row means `read_only`, unless a scoped CR-body grant exists.
+- New revision handoffs have an explicit empty general declaration and a CR-ID grant. Claim checks the author role, revision link, current revision-requested status and active revision handoff. Existing claims may finish after resubmission.
+- `handoff declare-writes` requires handoff.register, reason and explicit paths/read-only/current CR-body selection. Only open, blocked or failed contracts can change; changes are audited. Claim refuses undeclared legacy work. Existing active/completed evidence is preserved.
+- Upgrade preflight runs memory-only migration rehearsal and checks non-expiring execution reservations. Apply refuses active reservations. Tokens are not exposed in preflight. These contracts are DB/declaration checks, not OS isolation or coordination across independent DB copies.

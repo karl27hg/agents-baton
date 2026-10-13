@@ -15,17 +15,20 @@ CR_DIR="$TMP/change-requests"
 "$CLI" --db "$DB" agent workstream-add api-contract \
   --role integration --agent-id integration-api >/dev/null
 "$CLI" --db "$DB" agent workstream-add ui-regression \
-  --role integration --agent-id integration-ui >/dev/null
+  --role integration --agent-id integration-api >/dev/null
 "$CLI" --db "$DB" agent workstream-add release-decision \
-  --role integration --agent-id integration-final >/dev/null
+  --role integration --agent-id integration-api >/dev/null
 "$CLI" --db "$DB" agent workstream-list --role integration \
   | grep $'integration-api\tintegration\tapi-contract' >/dev/null
 "$CLI" --db "$DB" agent session-set --role planning --agent-id planning-sender \
   --thread-id planning-thread --model planner-model >/dev/null
 "$CLI" --db "$DB" agent session-set --role integration --agent-id integration-api \
   --thread-id integration-api-thread --model review-model >/dev/null
-"$CLI" --db "$DB" agent session-set --role integration --agent-id integration-ui \
-  --thread-id integration-ui-thread --model review-model >/dev/null
+if "$CLI" --db "$DB" agent session-set --role integration --agent-id integration-ui \
+  --thread-id integration-ui-thread --model review-model >/dev/null 2>&1; then
+  echo "ERROR: second role identity accepted" >&2
+  exit 1
+fi
 
 API_JOB="$("$CLI" --db "$DB" register \
   --title "Verify API contract" \
@@ -50,8 +53,10 @@ FINAL_JOB="$("$CLI" --db "$DB" register \
 
 "$CLI" --db "$DB" next --role integration --agent-id integration-api \
   | grep "$API_JOB" >/dev/null
-"$CLI" --db "$DB" next --role integration --agent-id integration-ui \
-  | grep "$UI_JOB" >/dev/null
+if "$CLI" --db "$DB" next --role integration --agent-id integration-ui >/dev/null 2>&1; then
+  echo "ERROR: another identity observed owner work" >&2
+  exit 1
+fi
 if "$CLI" --db "$DB" claim "$API_JOB" \
   --role integration --claimed-by integration-ui >/dev/null 2>&1; then
   echo "ERROR: an agent claimed a handoff outside its workstream" >&2
@@ -64,16 +69,15 @@ if "$CLI" --db "$DB" claim "$UI_JOB" \
   echo "ERROR: one agent claimed two active units of work" >&2
   exit 1
 fi
-"$CLI" --db "$DB" claim "$UI_JOB" \
-  --role integration --claimed-by integration-ui >/dev/null
 "$CLI" --db "$DB" finish "$API_JOB" \
   --role integration --evidence "API contract passed." >/dev/null
 "$CLI" --db "$DB" handoff show "$FINAL_JOB" | grep 'status: blocked' >/dev/null
+"$CLI" --db "$DB" claim "$UI_JOB" --role integration --claimed-by integration-api >/dev/null
 "$CLI" --db "$DB" finish "$UI_JOB" \
   --role integration --evidence "UI regression passed." >/dev/null
 "$CLI" --db "$DB" handoff show "$FINAL_JOB" | grep 'status: open' >/dev/null
 "$CLI" --db "$DB" claim "$FINAL_JOB" \
-  --role integration --claimed-by integration-final >/dev/null
+  --role integration --claimed-by integration-api >/dev/null
 "$CLI" --db "$DB" finish "$FINAL_JOB" \
   --role integration --evidence "All required evidence integrated once." >/dev/null
 
@@ -153,8 +157,11 @@ fi
 "$CLI" --db "$DB" cr approve "$CR_ID" \
   --role integration --claimed-by integration-api --evidence "Review complete." >/dev/null
 
-"$CLI" --db "$DB" agent workstream-add api-contract \
-  --role integration --agent-id integration-api-2 >/dev/null
+if "$CLI" --db "$DB" agent workstream-add api-contract \
+  --role integration --agent-id integration-api-2 >/dev/null 2>&1; then
+  echo "ERROR: workstream added a second responsible identity" >&2
+  exit 1
+fi
 RACE_CR="$("$CLI" --db "$DB" cr create \
   --title "Concurrent review claim" \
   --author-role planning \
@@ -167,7 +174,7 @@ set +e
   --role integration --claimed-by integration-api >"$TMP/review-a.out" 2>&1 &
 RACE_A_PID="$!"
 "$CLI" --db "$DB" cr claim-review "$RACE_CR" \
-  --role integration --claimed-by integration-api-2 >"$TMP/review-b.out" 2>&1 &
+  --role integration --claimed-by integration-api >"$TMP/review-b.out" 2>&1 &
 RACE_B_PID="$!"
 wait "$RACE_A_PID"
 RACE_A_STATUS="$?"
@@ -187,7 +194,11 @@ import sqlite3
 import sys
 
 with sqlite3.connect(sys.argv[1]) as con:
-    con.execute("delete from schema_migrations where version in (11, 12, 13, 14, 15)")
+    con.execute("drop table if exists handoff_cr_body_grants")
+    con.execute("drop table if exists role_executions")
+    con.execute("drop table if exists role_boundaries")
+    con.execute("drop table if exists handoff_write_paths")
+    con.execute("delete from schema_migrations where version in (11, 12, 13, 14, 15, 16, 17, 18, 19)")
 PY
 if "$CLI" --db "$DB" migrate >/dev/null 2>&1; then
   echo "ERROR: migration accepted an active claimed CR review" >&2

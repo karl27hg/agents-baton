@@ -17,7 +17,7 @@ create_approved_cr() {
     --author-role backend \
     --reviewer-role sm \
     --dir "$CR_DIR" | awk '{print $1}')"
-  "$CLI" --db "$DB" cr submit "$cr_id" --role backend >/dev/null
+  "$CLI" --db "$DB" cr submit "$cr_id" --role backend --claimed-by backend-main >/dev/null
   "$CLI" --db "$DB" cr approve "$cr_id" --role sm --evidence "Approved for test." >/dev/null
   printf '%s\n' "$cr_id"
 }
