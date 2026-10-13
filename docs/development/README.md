@@ -108,3 +108,29 @@ one disposable authority DB; it is not a network gateway or a real two-device va
 [`verification/dev4-checkpoint.ko.md`](verification/dev4-checkpoint.ko.md) summarizes the
 local dev4 checkpoint scope, excluded operational material, and the 2026-10-13 isolated
 37-suite regression result. It is not a release or a deployment record.
+
+## Mac Host Capability Investigation (2026-10-13)
+
+[`decisions/mac-host-authorization-boundary.ko.md`](decisions/mac-host-authorization-boundary.ko.md)
+separates directly observed local App-tool results, tool-defined authorization rules, unverified
+transport behavior, and user inputs required for an isolated trial. The legacy dynamic list route
+was unavailable; the MCP inventory/self-read worked, while self-wait was explicitly rejected.
+No message was sent. This is not public API documentation or a cross-thread delivery test.
+
+[`plans/host-assisted-delegation-m4.ko.md`](plans/host-assisted-delegation-m4.ko.md) proposes a
+mock-first, host-assisted adapter direction accepted by the user on 2026-10-13. A separate checkout
+or worktree is not required: tests may use the current source checkout with disposable DB/output
+paths and a read-only source scope. Opt-in, approval provenance, durable receipts, and reservation
+token lifecycle require separate product integration decisions. The standalone CLI is not
+assumed to have direct access to App-internal tools.
+
+[`decisions/host-assisted-mock-contracts.ko.md`](decisions/host-assisted-mock-contracts.ko.md)
+records the accepted mock-only v1 contract. The development prototype stores opt-ins and durable
+receipts in a disposable authority DB, with default-off scope, no automatic resend after uncertain
+delivery, and no automatic completion or evidence approval.
+
+[`verification/host-assisted-mock.ko.md`](verification/host-assisted-mock.ko.md) records the
+implementation, 20 focused scenario checks, 16 related boundary checks, execution commands, and
+limits. Run `PYTHONDONTWRITEBYTECODE=1 python3 examples/host_assisted_mock.py` or
+`bash tests/host-assisted-mock.sh` from the current source checkout. This is a mock transport,
+not an installed CLI feature, receipt migration, real App authorization, or multi-device proof.

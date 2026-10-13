@@ -4,8 +4,9 @@
 
 - 상태: Accepted (마일스톤 기반 진행 방향); 세부 연동 계약은 미결정
 - 작성일: 2026-10-07
-- 기준: 로컬 `0.7.0.dev3`, schema 18; HEAD `38e4ec3` / v0.6.0
+- 최초 검토 기준: 로컬 `0.7.0.dev3`, schema 18; 당시 HEAD `38e4ec3` / v0.6.0
 - 후속 구현: 로컬 unreleased `0.7.0.dev4`, schema 19 (운영 설치본 변경 없음)
+- 로컬 체크포인트: `ebf5cb9`, `codex/dev4-checkpoint` (2026-10-13; 원격 미푸시)
 - 목표: 등록된 Baton 업무를 기존 작업에 전달하고, claim과 완료 evidence를 확인하는 선택적 연동
 - 계획 작성 뒤 사용자 승인으로 BATON-DEV-M1/M2의 source·테스트·가이드를 보완했다. 운영 DB,
   설치본, 실제 작업 및 원격 저장소는 변경하지 않는다.
@@ -20,6 +21,9 @@
 4. [최소 다중기기 설계](minimal-multi-device-executor.ko.md): 아직 구현하지 않은 executor/gateway/receipt 초안.
 5. [Manager/client 책임 경계](manager-client-architecture.ko.md): 첫 Mac 연동과 후속 server/gateway 배치를 구분한 초안.
 6. [위임 안전 계약](../decisions/delegation-safety-contracts.ko.md): D1/D2와 endpoint·upgrade 정책의 후속 승인.
+7. [Mac host 조사](../decisions/mac-host-authorization-boundary.ko.md): 실제 read-only 결과, 도구 정의와 미확인 사항.
+8. [M4 host-assisted 초안](host-assisted-delegation-m4.ko.md): D4 확정 전에 결정할 adapter·receipt·검증 범위.
+9. [Host-assisted Mock 계약](../decisions/host-assisted-mock-contracts.ko.md): 권장 세부 계약의 mock 구현 범위와 제품 적용 경계.
 
 이 계획은 앞선 결정의 역할·실행 경계를 유지한다. 버전과 schema 변경은 해당 단계의 실제 diff와
 migration 필요성을 확인한 뒤 정하며, 마일스톤 하나마다 버전을 올리지는 않는다.
@@ -31,8 +35,8 @@ migration 필요성을 확인한 뒤 정하며, 마일스톤 하나마다 버전
 | BATON-DEV-M0 | 현재 변경과 기존 결정 대조 | 읽기 전용 검토 완료 | 현재 로컬 파일 | 아래 발견 사항 및 확인 범위 |
 | BATON-DEV-M1 | Identity, shift, endpoint 검사 보완 | 로컬 구현·전체 회귀 검증 완료 (unreleased) | BATON-DEV-M0 | 아래 직접 검증 결과 |
 | BATON-DEV-M2 | 쓰기 계약, migration 준비, 가이드 정비 | D1/D2 승인; 로컬 구현·전체 검증 완료 (unreleased) | BATON-DEV-M1 및 D1/D2 | 아래 migration·가이드·격리 설치 결과 |
-| BATON-DEV-M3 | Mac 기존 Codex 작업의 연결 기능과 사용자 승인 계약 확인 | 대상 확정; 조사 대기 | BATON-DEV-M1/BATON-DEV-M2 | 지원 경로·승인 조건·실패 분류 기록 |
-| BATON-DEV-M4 | 단일기기 opt-in 위임·완료 확인 | 계획됨 | BATON-DEV-M3 및 D4 | 격리 통합 시험, 중복·중단·완료 검증 |
+| BATON-DEV-M3 | Mac 기존 Codex 작업의 연결 기능과 사용자 승인 계약 확인 | 읽기 조사 기록 완료; 실제 대상·승인 확인 대기 | BATON-DEV-M1/BATON-DEV-M2 | Mac host 조사; 별도 대상 read/wait·전송은 미검증 |
+| BATON-DEV-M4 | 단일기기 opt-in 위임·완료 확인 | Mock 계약·prototype 검증 완료; 실제 host/제품 통합 대기 | BATON-DEV-M3 및 D4 | Mock 집중 20개·관련 경계 16개; 실제 전달은 미검증 |
 | BATON-DEV-M5 | 다중기기 executor 확장 | 후속 계획 | BATON-DEV-M4 및 D5 | 별도 계약, 두 기기 장애·복구 시험 |
 
 단계는 위 순서로 진행한다. 필수 검사 실패 또는 결정 문서와 구현의 모순이 있으면 다음 단계로
@@ -149,7 +153,7 @@ partition/authority 장애 복구와 old-process stop 확인을 두 기기에서
 | D1 | CR 본문 보강에 대한 제한적 수정 권한과 자동 revision handoff의 선언 방식 | BATON-DEV-M2 | Accepted: 위임 안전 계약 |
 | D2 | Legacy handoff 쓰기 계약 재선언 절차, reservation drain 및 preflight READY 범위 | BATON-DEV-M2 | Accepted: 위임 안전 계약 |
 | D3 | 최초 대상은 현재 Mac의 기존 Codex 작업 간 지시·완료 확인; CLI/다중기기는 후속 범위 | BATON-DEV-M3 | 사용자 확정 (2026-10-07) |
-| D4 | Opt-in 설정, adapter 위치/인터페이스, 승인 근거와 실행 receipt 저장 계약 | BATON-DEV-M4 | BATON-DEV-M3 조사 후 결정 |
+| D4 | Opt-in 설정, adapter 위치/인터페이스, 승인 근거와 실행 receipt 저장 계약 | BATON-DEV-M4 | Mock v1 권장 계약·구현 검증 완료; 제품 migration/host/token 통합은 후속 |
 | D5 | Authority device, gateway 인증/권한, 원격 workspace와 partition 복구 | BATON-DEV-M5 | 후속 결정 |
 
 각 결정은 별도 decision record로 확정한 뒤 해당 마일스톤에 연결한다. 사양이 없는 항목을 편의상
@@ -176,8 +180,11 @@ partition/authority 장애 복구와 old-process stop 확인을 두 기기에서
 - BATON-DEV-M0 읽기 전용 검토와 본 계획 작성 완료.
 - D3 확정: 첫 자동 위임 범위는 현재 Mac의 기존 Codex 작업 간 연동.
 - BATON-DEV-M1/M2를 로컬 dev4/schema 19로 구현하고 아래 선택 회귀 및 전체 격리 검증을 완료했다.
-- BATON-DEV-M3~BATON-DEV-M5 구현 및 실제 host 메시지 시험은 시작하지 않았다.
-- 다음 단계: BATON-DEV-M3의 연결 기능·승인 조건 조사. 실제 대상 전송 시험은 별도 직접 승인이 필요하다.
+- BATON-DEV-M3의 읽기 전용 도구 조사와 승인 경계 기록을 완료했다. 별도 시험 대상의 실제 read/wait와
+  메시지 전송은 미검증이며 대상 지정·직접 전송 승인 확인이 남았다.
+- BATON-DEV-M4의 mock 권장 계약과 prototype 구현·집중 검증을 완료했다. 현재 workspace의 소스와
+  임시 DB·출력만 사용하며 제품 버전/schema는 유지한다. M4 실제 host/제품 통합과 M5는 미완료다.
+- 다음 단계: 실제 시험 대상/전송 승인과 제품 receipt·host/token 통합 계약을 확인한 뒤 실제 연동 시험.
 
 ### 1차 직접 검증 결과 (2026-10-07)
 
@@ -240,3 +247,19 @@ client 종료 후 명시적 reconciliation, token 갱신 및 shift 경계를 검
 [Dev4 체크포인트 범위와 결과](../verification/dev4-checkpoint.ko.md)를 기록했다.
 새 격리 소스/venv에서 two-client 예제를 포함한 전체 37종 shell 검사를 다시 실행하여 모두 통과했다.
 운영 DB·설치본과 원격 저장소는 변경하지 않았으며, 실제 host 연동 조사는 BATON-DEV-M3에 남아 있다.
+
+### BATON-DEV-M3 직접 조사 (2026-10-13)
+
+현재 도구 정의와 read-only 호출을 대조했다. 동적 `codex_app` 목록 경로는 사용 불가였고,
+MCP 목록과 현재 local 작업 read는 성공했다. Self-wait는 명시적으로 거부됐으므로 다른 대상의
+wait 결과로 일반화하지 않는다. 전송/승인 수용은 도구 정의만 확인하고 실행하지 않았다.
+외부 문서 검색, 운영 DB 접근, 기능 테스트, 설치 교체, 실제 메시지 전송·작업 생성/시작/중단은 하지 않았다.
+기록과 후속 결정은 위 Mac host 조사 및 M4 초안에 연결한다. 문서만 바뀌었으므로 기능 테스트를 실행하지 않는다.
+
+### BATON-DEV-M4 Mock 구현·검증 (2026-10-13)
+
+후속 사용자 지시로 권장 mock 계약 v1을 확정하고 현재 workspace에서 구현·검증했다.
+[실행 방법과 결과](../verification/host-assisted-mock.ko.md)를 참고한다. 최종 집중 20개,
+관련 역할 경계 16개가 통과했고 demo의 중복 요청은 host callback 한 번만 발생했다.
+Claim/finish에는 실제 CLI를 사용하지만 host callback과 승인, 단계별 crash는 모의 처리한다.
+운영 DB·설치본·제품 schema/버전은 그대로이며 실제 App 전송이나 새로운 작업 생성은 하지 않았다.
