@@ -2,12 +2,12 @@
 
 ## 상태와 선행 조건
 
-- 상태: Implementing (mock prototype 검증 완료; 제품 adapter·실제 host 연동은 미완료)
+- 상태: Implementing (mock 및 제품 receipt 통합 검증 완료; 실제 host 연동은 미완료)
 - 작성일: 2026-10-13
-- 단계: BATON-DEV-M4 / D4; 아직 구현 승인된 세부 계약이 아니다.
+- 단계: BATON-DEV-M4 / D4; mock 및 제품 receipt 세부 계약은 승인·구현되었다.
 - 사용자 확정 (2026-10-13): 첫 adapter 방향은 host-assisted + mock-first.
   후속 지시로 [Mock 계약 v1](../decisions/host-assisted-mock-contracts.ko.md)을 권장안으로 확정·구현했다.
-  제품 receipt/opt-in/token lifecycle 통합과 실제 대상 전송 승인은 아직 별도다.
+  후속 지시로 제품 receipt/opt-in 계약도 확정·구현했다. 실제 App token/turn lifecycle과 대상 전송 승인은 별도다.
 - 선행: [Mac host 조사](../decisions/mac-host-authorization-boundary.ko.md),
   [위임 안전 계약](../decisions/delegation-safety-contracts.ko.md),
   [Manager/client 초안](manager-client-architecture.ko.md).
@@ -47,23 +47,24 @@ App 승인 수용이나 전달 성공을 증명하지 않는다.
 등록된 서로 다른 역할의 작업 경계를 유지한다. 다른 작업을 조회/전송할 정확한 endpoint는 여전히
 필요하다. Mock에는 실제 receiver thread를 지정할 필요가 없다.
 
-## 구현 전에 확정할 계약
+## 계약과 남은 검증
 
 | 항목 | 권장안 | 남은 결정/한계 |
 | --- | --- | --- |
-| Opt-in | 프로젝트·sender·receiver·local host·workflow 범위를 명시하고 기본 off | 설정의 위치/형식과 실제 caller의 동의 확인 방식 |
+| Opt-in | Schema 20의 job/attempt scope에 sender·receiver·local host를 명시하고 기본 off | 실제 caller의 직접 승인 확인은 host 책임 |
 | 승인 근거 | Host 호출자가 직접 사용자 승인 범위를 확인; Baton은 감사용 reference만 보관 | Reference/JSON을 실행 승인을 증명하는 credential로 해석하지 않음 |
 | 실행 점유 | 수신자의 reservation과 matching token 필수; role당 하나 | App turn 재개/중단 시 token 보존, logical execution locator와 실제 process의 구분 |
 | Endpoint | 실제 thread ID와 local host를 검증하고 title 기반 자동 routing 금지 | Mapping 변경은 drain/stop/release 후에만 허용 |
-| Receipt | Authority DB에 durable dispatch intent와 결과를 기록하는 방향 권장 | 새 table/schema 필요성, key/state/권한·migration을 별도 D4 결정으로 확정 |
+| Receipt | Schema 20 scopes/receipts/events와 prepare/begin/record/status로 구현 | 실제 host 결과 기록과 unknown reconciliation 시험 필요 |
 | 중복 | 같은 handoff attempt와 대상 generation의 active dispatch 하나 | Claim과 transport는 원자적이지 않으므로 send 직전 재확인 및 unknown 결과 reconciliation 필요 |
 | 완료 | Baton job/attempt/claim/evidence를 기준으로 host turn과 대조 | Host final/idle만으로 finish/approval을 만들지 않음 |
 
-현재 `handoff_notifications`와 `notification_observations`는 host 결과·복구 기록에 활용할 수 있다.
-그러나 전송 전 durable intent, process-started 또는 evidence-accepted receipt가 이미 있다고
-가정하지 않는다. 기존 테이블 재사용만으로 실패 사이의 공백을 숨기지 않는다.
+`handoff_notifications`와 `notification_observations`는 기존 host 결과·복구 기록이다.
+제품 schema 20은 별도 durable intent를 추가하고 accepted 결과를 legacy sent와 원자적으로 연결한다.
+Receipt로 process-started 또는 evidence acceptance를 추정하지 않는다.
 Mock v1은 같은 임시 authority DB의 개발 전용 `mock_*` 테이블로 이 상태 머신을 검증했다.
-제품 schema 20, 새 CLI 명령 또는 실제 approval credential을 확정한 것이 아니다.
+Mock 자체는 제품 schema나 실제 approval credential을 확정하지 않았다. 후속 제품 계약이 schema 20과
+CLI 명령을 확정했으며, approval reference는 여전히 credential이 아니다.
 
 Token은 prompt, receipt payload, message reference 또는 일반 audit에 넣지 않는다.
 동일 local agent가 재개하는 신뢰 경로에서 점유값을 유지하는 방식을 결정하고, token이 유실됐으면
@@ -99,8 +100,8 @@ Token은 prompt, receipt payload, message reference 또는 일반 audit에 넣�
   놓치는 실제 App 동작은 mock으로 증명하지 않음.
 - 비밀/token 출력 없음, 기존 DB migration과 v0.6.0 호환/명시적 legacy 재선언 검사.
 
-새 dependency는 도입하지 않는 방향으로 설계한다. D4 확정 후 최소 범위 코드와 focused tests를
-만들고, 실제 시험은 지정된 격리 작업과 직접 사용자 승인 아래에서 진행한다.
+새 dependency 없이 제품 코드와 focused tests를 구현했다. 실제 시험은 지정된 격리 작업과
+직접 사용자 승인 아래에서 진행한다.
 
 ## 착수 조건과 현재 상태
 
@@ -108,6 +109,8 @@ Host-assisted + mock 방향과 권장 세부 계약의 mock-first 구현은 사�
 별도 workspace를 만들지 않고 개발 예제의 coordinator/MockHost, opt-in/receipt/event 상태 머신을 구현했다.
 [직접 실행 기록](../verification/host-assisted-mock.ko.md): 집중 20개 및 관련 역할 경계 16개 통과.
 
-실제 receiver endpoint와 전송 범위는 아직 지정되지 않았다. 제품 receipt migration/권한 통합,
-기존 notify의 중복 방지, App token lifecycle과 실제 동작 검증은 후속으로 남는다.
-설치된 Baton에 영향을 주는 adapter, scheduler/daemon 또는 운영 migration은 추가하지 않았다.
+후속 사용자 지시로 [제품 receipt 계약](../decisions/product-dispatch-receipts.ko.md)을 확정하고
+dev5/schema 20 CLI/DB migration, legacy notify 중복 방지와 capacity pin을 구현·검증했다.
+[제품 검증 결과](../verification/product-dispatch-receipts.ko.md): 전체 39종 통과, 제품 receipt 시나리오 16개 포함.
+실제 receiver endpoint와 전송 범위는 아직 지정되지 않았다. App token/turn lifecycle과 실제 동작 검증은
+후속으로 남는다. 운영 migration·설치 교체, 실제 adapter 전송, scheduler/daemon은 수행하지 않았다.

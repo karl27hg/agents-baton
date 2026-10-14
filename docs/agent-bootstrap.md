@@ -131,7 +131,7 @@ Normal workflow commands do not migrate schemas automatically. A `database migra
 
 ### Schema v17 Development Upgrade Notice
 
-Baton `0.7.0.dev4` uses schema v19. Schema v18 adds single-agent role boundaries and cooperative execution reservations; conflicting live/routing identities are rejected without merging. Schema v16 added optional milestone records, required milestone-handoff links, milestone audit events, and `milestone.create`/`milestone.close`. Schema v17 adds `milestone` and `hybrid` execution modes. Migration preserves custom role grants, every existing workflow row, and existing shift controls; schema-v16 milestones become conservative `milestone` mode.
+Baton `0.7.0.dev5` uses schema v20. Schema v20 adds opt-in durable dispatch bookkeeping; read `baton guide show dispatch`. Schema v18 adds single-agent role boundaries and cooperative execution reservations; conflicting live/routing identities are rejected without merging. Schema v16 added optional milestone records, required milestone-handoff links, milestone audit events, and `milestone.create`/`milestone.close`. Schema v17 adds `milestone` and `hybrid` execution modes. Migration preserves custom role grants, every existing workflow row, and existing shift controls; schema-v16 milestones become conservative `milestone` mode.
 
 Before replacing an executable used by active projects, complete `upgrade preflight` with the old compatible version. After installing this development build in an isolated environment, migrate each test project separately:
 
@@ -244,4 +244,15 @@ Migration 18 preserves unambiguous live identities and adds boundaries with empt
 
 ## Delegation Safety (0.7.0.dev4)
 
-Schema 19 adds CR-body-only revision grants and distinguishes legacy undeclared handoffs from explicit read-only work. New CR review claims respect global/role stop and shift expiry; already-claimed decisions and release remain possible afterward. Reviewer and author submit/resubmit commands honor explicit identity, environment/file identity, then bound-owner fallback. Endpoint termination is blocked during an active execution reservation. Upgrade preflight rehearses migrations in memory and reports reservations and conflicts without leaking tokens. Read the [upgrade guide](upgrade-guide.md) before migrating or revising project `AGENTS.md`. Automatic delegation, parent/child project management, and a server/gateway remain development plans, not available features.
+Schema 19 adds CR-body-only revision grants and distinguishes legacy undeclared handoffs from explicit read-only work. New CR review claims respect global/role stop and shift expiry; already-claimed decisions and release remain possible afterward. Reviewer and author submit/resubmit commands honor explicit identity, environment/file identity, then bound-owner fallback. Endpoint termination is blocked during an active execution reservation. Upgrade preflight rehearses migrations in memory and reports reservations and conflicts without leaking tokens. Read the [upgrade guide](upgrade-guide.md) before migrating or revising project `AGENTS.md`. Schema 20 adds optional dispatch bookkeeping, not automatic host messaging. Actual delegation, parent/child management, and a server/gateway remain development plans.
+
+## Host-assisted Receipts (0.7.0.dev5)
+
+Read `baton guide show dispatch` before opting in. A sender needs handoff.register and a matching reservation
+token; the recipient needs its own reservation. Configure one ready handoff/attempt, prepare, then begin once
+after current host idle/endpoint and direct human authorization checks. Prepare alone never permits sending.
+Record actual host results; unknown or sending after crash is not permission to resend. Never use ordinary
+notify record/retry for a dispatch-owned attempt, including dispatch_prepared/sending/unknown/rejected candidates.
+Reconcile unresolved receipts before either role's execution release, endpoint/boundary change, migration or upgrade.
+Receivers use only their own token to claim/report; never put tokens in a wake-up hint or audit reference.
+Host accepted/final and completion_reported do not approve evidence or release Gates/milestones. No App transport is installed.

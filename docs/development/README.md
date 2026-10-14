@@ -120,8 +120,8 @@ No message was sent. This is not public API documentation or a cross-thread deli
 [`plans/host-assisted-delegation-m4.ko.md`](plans/host-assisted-delegation-m4.ko.md) proposes a
 mock-first, host-assisted adapter direction accepted by the user on 2026-10-13. A separate checkout
 or worktree is not required: tests may use the current source checkout with disposable DB/output
-paths and a read-only source scope. Opt-in, approval provenance, durable receipts, and reservation
-token lifecycle require separate product integration decisions. The standalone CLI is not
+paths and a read-only source scope. The subsequent product receipt decision defines opt-in and
+durable bookkeeping; live approval provenance and App reservation-token lifecycle remain unverified. The standalone CLI is not
 assumed to have direct access to App-internal tools.
 
 [`decisions/host-assisted-mock-contracts.ko.md`](decisions/host-assisted-mock-contracts.ko.md)
@@ -134,3 +134,12 @@ implementation, 20 focused scenario checks, 16 related boundary checks, executio
 limits. Run `PYTHONDONTWRITEBYTECODE=1 python3 examples/host_assisted_mock.py` or
 `bash tests/host-assisted-mock.sh` from the current source checkout. This is a mock transport,
 not an installed CLI feature, receipt migration, real App authorization, or multi-device proof.
+
+## Product Receipt Integration (0.7.0.dev5)
+
+[`decisions/product-dispatch-receipts.ko.md`](decisions/product-dispatch-receipts.ko.md) records the
+accepted local CLI/DB contract. [`verification/product-dispatch-receipts.ko.md`](verification/product-dispatch-receipts.ko.md)
+records implementation and final isolated 39-suite verification, including 16 product receipt scenarios.
+Schema 20 adds durable scopes/receipts/events, single-use begin, legacy notification projection and receiver
+capacity pinning. Read `baton guide show dispatch` for the operating contract. This is not a live App
+transport test, release, operational migration, or installation replacement.

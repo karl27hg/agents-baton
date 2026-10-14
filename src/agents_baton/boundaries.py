@@ -8,6 +8,7 @@ import json
 import sqlite3
 import uuid
 import unicodedata
+from agents_baton import dispatch
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
 
@@ -154,6 +155,7 @@ def validate_handoff(con: sqlite3.Connection, role: str, job: str) -> None:
 
 def configure(con: sqlite3.Connection, role: str, agent: str, scope: str, values: list[str]) -> None:
     require_owner(con, role, agent, execution=False)
+    dispatch.require_role_drained(con, role)
     busy = con.execute("select 1 from role_executions where role_id=? and token is not null", (role,)).fetchone()
     busy = busy or con.execute("select 1 from handoff_jobs where target_role=? and status in ('in_progress','cancel_requested')", (role,)).fetchone()
     busy = busy or con.execute("select 1 from change_requests where reviewer_role=? and status='submitted' and review_claimed_by is not null", (role,)).fetchone()
@@ -172,6 +174,7 @@ def configure(con: sqlite3.Connection, role: str, agent: str, scope: str, values
 
 def acquire(con: sqlite3.Connection, role: str, agent: str, device: str, session: str, process: str) -> tuple[str, int]:
     require_owner(con, role, agent, execution=False)
+    dispatch.require_role_drained(con, role)
     if not all(v.strip() for v in (device, session, process)):
         raise SystemExit("ERROR: device, session, and process identifiers cannot be blank")
     previous = con.execute("select * from role_executions where role_id=?", (role,)).fetchone()
@@ -191,6 +194,7 @@ def acquire(con: sqlite3.Connection, role: str, agent: str, device: str, session
 
 
 def release(con: sqlite3.Connection, role: str, token: str, stopped_evidence: str) -> None:
+    dispatch.require_role_drained(con, role)
     if not stopped_evidence.strip():
         raise SystemExit("ERROR: --stopped-evidence is required; this is an operator assertion, not OS verification")
     row = con.execute("select token from role_executions where role_id=?", (role,)).fetchone()

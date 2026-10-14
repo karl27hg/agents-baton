@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- 0.7.0.dev5/schema 20 adds default-off per-attempt host-assisted dispatch scopes, durable receipts/events, and configure/prepare/begin/record/status commands. Baton never sends messages or grants host authorization.
+- Atomically consume prepared state before a host call; uncertain results/crashes never trigger automatic resend. Preserve late host facts and report state without approving evidence.
+- Link accepted receipts to legacy notifications transactionally; fence ordinary notify record/retry against dispatch-owned attempts and new prepare after legacy success.
+- Reconcile unresolved receipts before execution release/endpoint or boundary changes, upgrade preflight, and migration/apply. Migration preserves data and refuses incompatible table collisions without replacement.
+
 - 0.7.0.dev4/schema 19 adds CR-ID-scoped body grants for revision handoffs without granting general control-directory writes or modifying earlier migrations.
 - Added authorized, audited `handoff declare-writes` for pending legacy contracts; missing declarations block new claims, while explicit empty declarations remain read-only and existing claims can report.
 - Fixed reviewer identity fallback on every reviewer-action call and added identity checks to author submit/resubmit. New review claims respect stop/deadline; late claimed decisions and release remain allowed.

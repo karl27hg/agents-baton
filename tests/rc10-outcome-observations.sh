@@ -170,18 +170,23 @@ with sqlite3.connect(sys.argv[1]) as con:
     con.execute("drop table notification_observations")
     con.execute("drop table handoff_outcome_crs")
     con.execute("delete from role_permissions where permission = 'notification.observe'")
+    if "dispatch_receipt_id" in {row[1] for row in con.execute("pragma table_info(handoff_notifications)")}:
+        con.execute("alter table handoff_notifications drop column dispatch_receipt_id")
+    con.execute("drop table if exists dispatch_events")
+    con.execute("drop table if exists dispatch_scopes")
+    con.execute("drop table if exists dispatch_receipts")
     con.execute("drop table if exists handoff_cr_body_grants")
     con.execute("drop table if exists role_executions")
     con.execute("drop table if exists role_boundaries")
     con.execute("drop table if exists handoff_write_paths")
-    con.execute("delete from schema_migrations where version in (15, 16, 17, 18, 19)")
+    con.execute("delete from schema_migrations where version in (15, 16, 17, 18, 19, 20)")
 PY
 "$CLI" --db "$LEGACY_DB" migrate \
-  | grep 'schema=14->19 applied=15:outcome_links_and_notification_observations,16:milestone_shift_boundaries,17:execution_boundary_modes,18:single_agent_role_boundaries,19:delegation_safety_contracts' >/dev/null
+  | grep 'schema=14->20 applied=15:outcome_links_and_notification_observations,16:milestone_shift_boundaries,17:execution_boundary_modes,18:single_agent_role_boundaries,19:delegation_safety_contracts,20:durable_dispatch_receipts' >/dev/null
 "$CLI" --db "$LEGACY_DB" handoff show "$LEGACY_JOB" \
   | grep "outcome_crs:.*$LEGACY_CR.*migration" >/dev/null
 "$CLI" --db "$LEGACY_DB" role permission-list planning \
   | grep $'^planning\tnotification.observe$' >/dev/null
-"$CLI" --db "$LEGACY_DB" migrate --check | grep 'schema=19' >/dev/null
+"$CLI" --db "$LEGACY_DB" migrate --check | grep 'schema=20' >/dev/null
 
 echo "OK RC10 multi-CR outcomes, bounded observations, and schema-14 migration"

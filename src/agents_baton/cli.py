@@ -21,7 +21,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from agents_baton import __version__
-from agents_baton import boundaries
+from agents_baton import boundaries, dispatch
 
 
 DEFAULT_ROLES = (
@@ -121,7 +121,7 @@ NOTIFICATION_OBSERVATION_REASON_CLASSES = {
     "timeout",
     "unknown",
 }
-LATEST_SCHEMA_VERSION = 19
+LATEST_SCHEMA_VERSION = 20
 PROJECT_FORMAT_VERSION = 1
 PROJECT_MARKER_NAME = "project.json"
 PROJECT_CONFIG_NAME = "baton.toml"
@@ -133,6 +133,7 @@ GUIDE_FILES = {
     "git": "git-integration.md",
     "upgrade": "upgrade-guide.md",
     "changelog": "changelog.md",
+    "dispatch": "dispatch.md",
 }
 
 
@@ -424,6 +425,9 @@ def require_agent_capacity(
     handoff_id: str = "",
     cr_id: str = "",
 ) -> None:
+    reserved = dispatch.reserved_job_for_agent(con, agent_id, handoff_id)
+    if reserved:
+        raise SystemExit(f"ERROR: agent {agent_id} has dispatch-reserved handoff {reserved}; reconcile or process it before claiming other work")
     handoff = con.execute(
         """
         select job_id
@@ -1296,6 +1300,13 @@ def migration_v19_delegation_safety(con: sqlite3.Connection) -> None:
     )""")
 
 
+def migration_v20_dispatch_receipts(con: sqlite3.Connection) -> None:
+    try:
+        dispatch.migration(con)
+    except ValueError as exc:
+        raise MigrationError(str(exc)) from exc
+
+
 MIGRATIONS = (
     (1, "initial_schema", migration_v1_initial_schema),
     (2, "handoff_cancel_permission", migration_v2_handoff_cancel_permission),
@@ -1320,6 +1331,7 @@ MIGRATIONS = (
     (17, "execution_boundary_modes", migration_v17_execution_boundary_modes),
     (18, "single_agent_role_boundaries", migration_v18_role_boundaries),
     (19, "delegation_safety_contracts", migration_v19_delegation_safety),
+    (20, "durable_dispatch_receipts", migration_v20_dispatch_receipts),
 )
 
 
@@ -2260,6 +2272,7 @@ def inspect_project_migration(root: Path, source: Path, target: Path) -> dict[st
             in_progress = in_progress_handoff_count(source_con)
             active_reviews = active_cr_review_count(source_con)
             executions = active_execution_rows(source_con)
+            unresolved_dispatches = dispatch.unresolved_rows(source_con)
             globally_stopped = global_stop_is_active(source_con)
             signature = database_content_signature(source_con)
             previous, current, pending = rehearse_schema_migration(source_con)
@@ -2290,6 +2303,7 @@ def inspect_project_migration(root: Path, source: Path, target: Path) -> dict[st
         "in_progress_handoffs": in_progress,
         "active_cr_reviews": active_reviews,
         "active_executions": len(executions),
+        "unresolved_dispatches": len(unresolved_dispatches),
         "global_stop": globally_stopped,
         "project_marker": marker_exists,
         "token": token,
@@ -2312,6 +2326,7 @@ def print_project_migration_plan(plan: dict[str, object]) -> None:
     print(f"in_progress_handoffs: {plan['in_progress_handoffs']}")
     print(f"active_cr_reviews: {plan['active_cr_reviews']}")
     print(f"active_executions: {plan['active_executions']}")
+    print(f"unresolved_dispatches: {plan['unresolved_dispatches']}")
     print(f"global_stop: {'yes' if plan['global_stop'] else 'no'}")
     print(f"project_marker: {'present' if plan['project_marker'] else 'missing'}")
     print(f"plan_token: {plan['token']}")
@@ -2368,6 +2383,8 @@ def command_project_migrate(args: argparse.Namespace) -> int:
         )
     if plan["active_executions"]:
         raise MigrationError("cannot migrate while execution reservations are active; drain, verify old process stop and release them first")
+    if plan["unresolved_dispatches"]:
+        raise MigrationError("cannot migrate while dispatch receipts are unresolved; reconcile them without resending first")
     if plan["layout_move"] and not plan["global_stop"]:
         raise MigrationError(
             "layout migration requires global maintenance stop; run 'baton stop --all', then rerun --check"
@@ -3503,6 +3520,7 @@ def command_upgrade_preflight(args: argparse.Namespace) -> int:
         handoffs = in_progress_handoff_rows(con)
         reviews = active_cr_review_rows(con)
         executions = active_execution_rows(con)
+        unresolved_dispatches = dispatch.unresolved_rows(con)
         global_stop = global_stop_is_active(con)
         migration_error = ""
         try:
@@ -3512,7 +3530,7 @@ def command_upgrade_preflight(args: argparse.Namespace) -> int:
             migration_error = str(exc)
             pending = []
 
-    ready = global_stop and not waiters and not handoffs and not reviews and not executions and not migration_error
+    ready = global_stop and not waiters and not handoffs and not reviews and not executions and not unresolved_dispatches and not migration_error
     payload = {
         "status": "ready" if ready else "not_ready",
         "database": str(path),
@@ -3523,6 +3541,7 @@ def command_upgrade_preflight(args: argparse.Namespace) -> int:
         "active_handoffs": [{key: row[key] for key in row.keys()} for row in handoffs],
         "active_cr_reviews": [{key: row[key] for key in row.keys()} for row in reviews],
         "active_executions": [dict(row) for row in executions],
+        "unresolved_dispatches": [dict(row) for row in unresolved_dispatches],
         "migration_rehearsal_ok": not migration_error,
         "migration_error": migration_error,
         "pending_migrations": pending,
@@ -3572,6 +3591,8 @@ def command_upgrade_preflight(args: argparse.Namespace) -> int:
         print(f"execution: role={row['role_id']} generation={row['generation']} device={row['device_id']}")
     if executions:
         print("action: drain work, verify old process stop, then release execution reservations")
+    for row in unresolved_dispatches:
+        print(f"dispatch: receipt={row['receipt_id']} job={row['job_id']} state={row['state']}")
     if migration_error:
         print("action: resolve the reported migration conflict with the previous compatible Baton; no automatic repair")
     if ready:
@@ -3603,6 +3624,8 @@ def command_migrate(args: argparse.Namespace) -> int:
         if not tables.intersection(baton_tables):
             raise MigrationError(f"database is not a recognized Baton database: {args.db}")
         previous = current_schema_version(con)
+        if dispatch.unresolved_rows(con):
+            raise MigrationError("cannot migrate while dispatch receipts are unresolved; reconcile them first")
         if active_execution_rows(con):
             raise MigrationError("cannot migrate while execution reservations are active; drain, verify old process stop and release them first")
         if previous == LATEST_SCHEMA_VERSION:
@@ -4072,6 +4095,7 @@ def command_agent_session_end(args: argparse.Namespace) -> int:
         if not session:
             raise SystemExit(f"ERROR: no active session for agent {agent_id}")
         boundaries.require_owner(con, session["role_id"], agent_id, execution=False)
+        dispatch.require_role_drained(con, session["role_id"])
         if con.execute("select 1 from role_executions where role_id=? and token is not null", (session["role_id"],)).fetchone():
             raise SystemExit("ERROR: cannot end an endpoint while its execution reservation is active; drain, stop and release first")
         now = utc_now()
@@ -5969,6 +5993,8 @@ def next_review_for_agent(
     agent_id: str,
 ) -> sqlite3.Row | None:
     agent_id = agent_id or boundaries.owner_agent(con, role)
+    if dispatch.reserved_job_for_agent(con, agent_id):
+        return None
     if not boundaries.eligible(con, role, agent_id):
         return None
     return con.execute(
@@ -6074,11 +6100,13 @@ def command_watch(args: argparse.Namespace) -> int:
                     return 0
                 milestone_shift_active = 1 if active_shift_scope(con, role) else 0
                 hybrid_global_active = 1 if active_global_shift(con) else 0
+                reserved = dispatch.reserved_job_for_agent(con, agent_id)
                 handoff = con.execute(
                     """
                     select job_id, title, workstream
                     from handoff_jobs job
                     where status = 'open' and target_role = ?
+                      and (? = '' or job_id = ?)
                       and (
                         workstream is null
                         or exists (
@@ -6109,6 +6137,8 @@ def command_watch(args: argparse.Namespace) -> int:
                     """,
                     (
                         role,
+                        reserved,
+                        reserved,
                         agent_id,
                         milestone_shift_active,
                         hybrid_global_active,
@@ -7097,11 +7127,13 @@ def command_next(args: argparse.Namespace) -> int:
             return 1
         milestone_shift_active = 1 if active_shift_scope(con, role) else 0
         hybrid_global_active = 1 if active_global_shift(con) else 0
+        reserved = dispatch.reserved_job_for_agent(con, agent_id)
         row = con.execute(
             """
             select job_id, title, workstream
             from handoff_jobs job
             where status = 'open' and target_role = ?
+              and (? = '' or job_id = ?)
               and (
                 workstream is null
                 or exists (
@@ -7128,7 +7160,7 @@ def command_next(args: argparse.Namespace) -> int:
             order by created_at, job_id
             limit 1
             """,
-            (role, agent_id, milestone_shift_active, hybrid_global_active),
+            (role, reserved, reserved, agent_id, milestone_shift_active, hybrid_global_active),
         ).fetchone()
     if not row:
         if not getattr(args, "quiet", False):
@@ -7801,6 +7833,168 @@ def promote_ready_direct_dependents(
     return promoted
 
 
+def dispatch_actor(con, args):
+    role = require_permission(con, args.role, "handoff.register")
+    agent = agent_id_value(args)
+    boundaries.require_owner(con, role, agent)
+    if not con.execute("select 1 from role_executions where role_id=? and token is not null", (role,)).fetchone():
+        raise SystemExit("ERROR: dispatch requires an active sender execution reservation")
+    return role, agent, require_notification_sender(con, agent, role)
+
+
+def dispatch_job(con, job_id):
+    row = con.execute("select * from handoff_jobs where job_id=?", (job_id,)).fetchone()
+    if not row:
+        raise SystemExit(f"ERROR: unknown handoff: {job_id}")
+    return row
+
+
+def dispatch_receipt(con, receipt_id, role="", agent=""):
+    row = con.execute("select * from dispatch_receipts where receipt_id=?", (receipt_id,)).fetchone()
+    if not row:
+        raise SystemExit("ERROR: unknown dispatch receipt in this authority DB")
+    if role and (row["sender_role"], row["sender_agent"]) != (role, agent):
+        raise SystemExit("ERROR: dispatch receipt belongs to a different sender")
+    return row
+
+
+def dispatch_recipient(con, job, agent, thread):
+    recipient = active_agent_session(con, agent)
+    if not recipient or (recipient["role_id"], recipient["host"], recipient["thread_id"]) != (job["target_role"], "codex", thread):
+        raise SystemExit("ERROR: dispatch recipient endpoint does not match target role/local Codex mapping")
+    require_workstream_assignment(con, agent, job["target_role"], job["workstream"], execution=False)
+    slot = con.execute("select generation from role_executions where role_id=? and token is not null", (job["target_role"],)).fetchone()
+    if not slot:
+        raise SystemExit("ERROR: dispatch requires an active recipient execution reservation")
+    return recipient, slot["generation"]
+
+
+def dispatch_guard(con, args, job, role, agent):
+    if job["status"] != "open":
+        raise SystemExit("ERROR: dispatch requires an open handoff")
+    scope = con.execute("select * from dispatch_scopes where job_id=? and attempt=?", (job["job_id"], job["attempt"])).fetchone()
+    if not scope or not scope["enabled"]:
+        raise SystemExit("ERROR: dispatch opt-in is off for this handoff attempt")
+    if (scope["sender_role"], scope["sender_agent"]) != (role, agent):
+        raise SystemExit("ERROR: dispatch scope belongs to another sender")
+    if args.host_state != "idle":
+        raise SystemExit("ERROR: dispatch host must be explicitly observed idle; no App lookup is performed by Baton")
+    recipient, generation = dispatch_recipient(con, job, scope["recipient_agent"], scope["thread_id"])
+    if recipient["session_id"] != scope["recipient_session_id"] or generation != scope["generation"]:
+        raise SystemExit("ERROR: stale dispatch endpoint/session/generation; drain and explicitly reconfigure before preparing")
+    require_agent_capacity(con, scope["recipient_agent"], handoff_id=job["job_id"])
+    boundaries.validate_handoff(con, job["target_role"], job["job_id"])
+    require_linked_cr_integrity(con, job["job_id"])
+    if con.execute("""select 1 from handoff_dependencies d join handoff_jobs dep on dep.job_id=d.depends_on_job_id
+        where d.job_id=? and dep.status!='finished'""", (job["job_id"],)).fetchone():
+        raise SystemExit("ERROR: dispatch dependency is not finished")
+    if con.execute("""select 1 from handoff_gate_dependencies d join workflow_gates g on g.gate_name=d.gate_name
+        where d.job_id=? and g.status!='released'""", (job["job_id"],)).fetchone():
+        raise SystemExit("ERROR: dispatch Gate is not released")
+    for target in (role, job["target_role"]):
+        require_notification_shift(con, target, job["job_id"] if target == job["target_role"] else "")
+        if not active_shift_scope(con, target):
+            raise SystemExit(f"ERROR: dispatch role {target} has no active finite shift")
+    if con.execute("select 1 from handoff_notifications where job_id=? and attempt=? and delivery_status='sent'",
+                   (job["job_id"], job["attempt"])).fetchone():
+        raise SystemExit("ERROR: handoff attempt already has a successful notification")
+    return scope
+
+
+def command_dispatch_configure(args):
+    with connect(args.db) as con:
+        init_schema(con)
+        begin_immediate(con)
+        role, agent, sender = dispatch_actor(con, args)
+        job = dispatch_job(con, args.job_id)
+        if args.disable:
+            if not args.reason.strip():
+                raise SystemExit("ERROR: disabling dispatch requires --reason")
+            dispatch.disable(con, job, role, agent, args.reason.strip(), utc_now())
+        else:
+            if not args.to_agent.strip() or not args.thread_id.strip() or not args.approval_ref.strip():
+                raise SystemExit("ERROR: configure requires --to-agent, --thread-id and --approval-ref (audit label, not authorization)")
+            recipient, generation = dispatch_recipient(con, job, args.to_agent.strip(), args.thread_id.strip())
+            if sender["session_id"] == recipient["session_id"]:
+                raise SystemExit("ERROR: dispatch requires a different recipient session")
+            dispatch.configure(con, job, role, agent, recipient, generation, args.approval_ref.strip(), utc_now())
+        con.commit()
+    print(json.dumps({"job_id": args.job_id, "enabled": not args.disable, "requires_host_authorization": True}))
+    return 0
+
+
+def command_dispatch_prepare(args):
+    if not args.approval_ref.strip():
+        raise SystemExit("ERROR: --approval-ref must be a nonblank audit label, not a credential")
+    with connect(args.db) as con:
+        init_schema(con)
+        begin_immediate(con)
+        role, agent, sender = dispatch_actor(con, args)
+        job = dispatch_job(con, args.job_id)
+        receipt = dispatch.receipt_for_job(con, args.job_id, job["attempt"])
+        created = not receipt
+        if receipt:
+            dispatch_receipt(con, receipt["receipt_id"], role, agent)
+        else:
+            scope = dispatch_guard(con, args, job, role, agent)
+            receipt = dispatch.prepare(con, job, scope, sender, args.approval_ref.strip(), utc_now())
+        payload = dispatch.status(con, receipt, str(Path(args.db).resolve()))
+        payload["created"] = created
+        payload["host_call_allowed"] = False
+        con.commit()
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
+def command_dispatch_begin(args):
+    if not args.approval_ref.strip():
+        raise SystemExit("ERROR: --approval-ref must be a nonblank audit label")
+    with connect(args.db) as con:
+        init_schema(con)
+        begin_immediate(con)
+        role, agent, sender = dispatch_actor(con, args)
+        receipt = dispatch_receipt(con, args.receipt_id, role, agent)
+        job = dispatch_job(con, receipt["job_id"])
+        scope = dispatch_guard(con, args, job, role, agent)
+        if sender["session_id"] != receipt["sender_session_id"]:
+            raise SystemExit("ERROR: dispatch sender endpoint changed; do not begin an old prepared receipt")
+        if (job["attempt"], scope["recipient_session_id"], scope["generation"]) != (receipt["attempt"], receipt["recipient_session_id"], receipt["generation"]):
+            raise SystemExit("ERROR: dispatch receipt baseline changed")
+        dispatch.begin(con, receipt, args.approval_ref.strip(), utc_now())
+        payload = dispatch.envelope(receipt, str(Path(args.db).resolve()))
+        payload["state"] = "sending"
+        con.commit()
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
+def command_dispatch_record(args):
+    with connect(args.db) as con:
+        init_schema(con)
+        begin_immediate(con)
+        role, agent, _ = dispatch_actor(con, args)
+        receipt = dispatch_receipt(con, args.receipt_id, role, agent)
+        changed = dispatch.record(con, receipt, args.result, args.message_ref.strip(), args.reason.strip(), args.reconcile, utc_now())
+        receipt = dispatch_receipt(con, args.receipt_id)
+        if changed and args.result == "host_accepted":
+            dispatch.project_notification(con, receipt, utc_now())
+            event(con, "notification_sent", job_id=receipt["job_id"], actor_role=role, actor_id=agent,
+                  message=f"dispatch_receipt={receipt['receipt_id']} host_accepted (not claim or completion)")
+            receipt = dispatch_receipt(con, args.receipt_id)
+        payload = dispatch.status(con, receipt, str(Path(args.db).resolve()))
+        con.commit()
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
+def command_dispatch_status(args):
+    with connect_readonly(args.db) as con:
+        check_schema(con)
+        payload = dispatch.status(con, dispatch_receipt(con, args.receipt_id), str(Path(args.db).resolve()))
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
 def require_notification_sender(
     con: sqlite3.Connection,
     sender_agent_id: str,
@@ -7842,6 +8036,11 @@ def notification_candidate_rows(
         "title": job["title"],
         "attempt": job["attempt"],
     }
+    receipt = dispatch.receipt_for_job(con, job["job_id"], job["attempt"])
+    if receipt and receipt["state"] != "host_accepted":
+        return [{**base, "state": "dispatch_" + receipt["state"], "agent_id": receipt["recipient_agent"],
+                 "host": "codex", "thread_id": receipt["thread_id"], "model": "",
+                 "receipt_id": receipt["receipt_id"]}]
     if notified:
         return [
             {
@@ -7902,6 +8101,12 @@ def notification_candidate_rows(
             where review.review_claimed_by = session.agent_id
               and review.status = 'submitted'
           )
+          and not exists (
+            select 1 from dispatch_receipts r join handoff_jobs j on j.job_id=r.job_id and j.attempt=r.attempt
+            where r.recipient_agent=session.agent_id and r.job_id!=? and
+              (r.state in ('prepared','sending','unknown') or
+               (r.state='host_accepted' and j.status='open' and j.claimed_by is null))
+          )
         order by updated_at desc, agent_id
         """,
         (
@@ -7909,6 +8114,7 @@ def notification_candidate_rows(
             sender_agent_id,
             job["workstream"],
             job["workstream"],
+            job["job_id"],
         ),
     ).fetchall()
     if not sessions:
@@ -8088,6 +8294,7 @@ def command_notify_record(args: argparse.Namespace) -> int:
         if not job:
             raise SystemExit(f"ERROR: unknown job: {args.job_id}")
         sender = require_notification_sender(con, sender_agent_id, actor_role)
+        dispatch.reject_legacy_mutation(con, args.job_id, job["attempt"])
         recipient = active_agent_session(con, recipient_agent_id)
         if not recipient:
             raise SystemExit(f"ERROR: no active session for recipient {recipient_agent_id}")
@@ -8208,6 +8415,7 @@ def command_notify_retry(args: argparse.Namespace) -> int:
         ).fetchone()
         if not job:
             raise SystemExit(f"ERROR: unknown job: {args.job_id}")
+        dispatch.reject_legacy_mutation(con, args.job_id, job["attempt"])
         if job["status"] != "open" or job["claimed_by"]:
             raise SystemExit(
                 f"ERROR: recovery notification requires an open, unclaimed handoff: "
@@ -9029,7 +9237,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="SQLite-backed Baton CLI",
         epilog=(
             "Agent operating guides: run 'baton guide list', then "
-            "'baton guide show bootstrap|worker|planner|git|upgrade|changelog'. Read the upgrade guide "
+            "'baton guide show bootstrap|worker|planner|git|upgrade|changelog|dispatch'. Read the upgrade guide "
             "after every executable change. Read-only project audit is "
             "available through the separate 'baton-report audit|summary' executable."
         ),
@@ -9742,6 +9950,37 @@ def build_parser() -> argparse.ArgumentParser:
     cancel_withdraw.add_argument("--role", required=True)
     cancel_withdraw.add_argument("--reason", required=True)
     cancel_withdraw.set_defaults(func=command_cancel_withdraw)
+
+    dispatch_parser = sub.add_parser("dispatch", help="durable host-assisted receipts; never sends messages or grants host approval")
+    dispatch_sub = dispatch_parser.add_subparsers(dest="dispatch_command", required=True)
+    configure_dispatch = dispatch_sub.add_parser("configure", help="explicit per-handoff/attempt local opt-in; default off")
+    configure_dispatch.add_argument("job_id")
+    configure_dispatch.add_argument("--to-agent", default="")
+    configure_dispatch.add_argument("--thread-id", default="", help="explicitly verified local Codex thread")
+    configure_dispatch.add_argument("--approval-ref", default="", help="audit label only, not authorization")
+    configure_dispatch.add_argument("--disable", action="store_true")
+    configure_dispatch.add_argument("--reason", default="")
+    prepare_dispatch = dispatch_sub.add_parser("prepare", help="commit a unique receipt before a host call; does not permit sending")
+    prepare_dispatch.add_argument("job_id")
+    begin_dispatch = dispatch_sub.add_parser("begin", help="recheck and consume prepared state once before an authorized host call")
+    begin_dispatch.add_argument("receipt_id")
+    for command in (prepare_dispatch, begin_dispatch):
+        command.add_argument("--host-state", choices=("idle", "busy", "unknown"), required=True, help="caller observation; Baton does not query the App")
+        command.add_argument("--approval-ref", required=True, help="audit label; host still requires direct human authorization")
+    record_dispatch = dispatch_sub.add_parser("record", help="record host facts, including late facts; never claims or finishes work")
+    record_dispatch.add_argument("receipt_id")
+    record_dispatch.add_argument("--result", choices=("host_accepted", "rejected", "unknown"), required=True)
+    record_dispatch.add_argument("--message-ref", default="")
+    record_dispatch.add_argument("--reason", default="")
+    record_dispatch.add_argument("--reconcile", action="store_true", help="explicit unknown reconciliation; requires reason, never resends")
+    for command, handler in ((configure_dispatch, command_dispatch_configure), (prepare_dispatch, command_dispatch_prepare),
+                             (begin_dispatch, command_dispatch_begin), (record_dispatch, command_dispatch_record)):
+        command.add_argument("--role", required=True, help="role with handoff.register permission")
+        command.add_argument("--agent-id", default="")
+        command.set_defaults(func=handler)
+    status_dispatch = dispatch_sub.add_parser("status", help="read-only receipt, events, and mechanical report state; JSON output")
+    status_dispatch.add_argument("receipt_id")
+    status_dispatch.set_defaults(func=command_dispatch_status)
 
     notify = sub.add_parser(
         "notify",

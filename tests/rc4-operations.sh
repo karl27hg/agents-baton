@@ -155,7 +155,7 @@ PY
 "$CLI" --db "$OLD_DB" upgrade preflight \
   | grep 'schema_version: 11' >/dev/null
 "$CLI" --db "$OLD_DB" migrate \
-  | grep 'schema=11->19 applied=12:retry_and_replacement_tracking,13:completion_evidence,14:notification_recovery,15:outcome_links_and_notification_observations,16:milestone_shift_boundaries,17:execution_boundary_modes,18:single_agent_role_boundaries,19:delegation_safety_contracts' >/dev/null
-"$CLI" --db "$OLD_DB" migrate --check | grep 'schema=19' >/dev/null
+  | grep 'schema=11->20 applied=12:retry_and_replacement_tracking,13:completion_evidence,14:notification_recovery,15:outcome_links_and_notification_observations,16:milestone_shift_boundaries,17:execution_boundary_modes,18:single_agent_role_boundaries,19:delegation_safety_contracts,20:durable_dispatch_receipts' >/dev/null
+"$CLI" --db "$OLD_DB" migrate --check | grep 'schema=20' >/dev/null
 
 echo "OK RC4 operations routed=$ROUTED_JOB notification=$TARGET_JOB cr=$CR_ID db=$DB"

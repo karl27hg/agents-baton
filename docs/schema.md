@@ -19,6 +19,9 @@ Tables:
 - `role_executions`: cooperative non-expiring role execution reservation
 - `handoff_write_paths`: explicit handoff write declarations
 - `handoff_cr_body_grants`: revision handoff grants scoped to one CR body
+- `dispatch_scopes`: default-off per-attempt local host-assisted routing scope
+- `dispatch_receipts`: durable intent, host result, and legacy notification link
+- `dispatch_events`: configuration and receipt audit events
 - `handoff_jobs`: primary handoff records
 - `handoff_outcome_crs`: ordered CR relationships for completed outcomes
 - `handoff_evidence_corrections`: append-only corrections to completed commit evidence
@@ -88,6 +91,7 @@ Known migrations:
 17 execution_boundary_modes
 18 single_agent_role_boundaries
 19 delegation_safety_contracts
+20 durable_dispatch_receipts
 ```
 
 `baton upgrade preflight` is a read-only operational check that can inspect a recognized older schema before the executable is replaced. It requires an explicit global stop, no active workflow or execution reservations, and successful in-memory migration rehearsal. It reports blocker object IDs, never reservation tokens. `baton migrate --check` then verifies that the database is at the latest known schema version after migration.
@@ -987,6 +991,16 @@ gate_events records every ownership and lifecycle decision
 - `role_executions`: role_id PRIMARY KEY/FK, generation, nullable UNIQUE token, device_id/session_id/process_id, acquired_at/released_at. An active token is a non-expiring cooperative reservation; release clears only token and retains generation/runtime metadata. Not an OS process lease or security credential.
 - `handoff_write_paths`: job_id PRIMARY KEY/FK, write_paths JSON text. No historical write grant is inferred. Schema 19 distinguishes missing declarations from explicit empty read-only declarations.
 - Migration rejects conflicting live/routing identities transactionally and preserves all historical workflow/session rows. No automatic merge/deletion. Same DB authority is required for concurrency guarantees.
+
+## Schema 20: durable_dispatch_receipts (0.7.0.dev5)
+
+- `dispatch_scopes`: explicit default-off job/attempt scope, sender/recipient identity, local endpoint/session and generation, approval reference and enabled flag. Primary key: (job_id, attempt).
+- `dispatch_receipts`: UUID primary key, unique (job_id, attempt), captured sender/recipient/session/generation, prepared/sending/host_accepted/rejected/unknown state, non-secret references/reason, nullable notification_id and timestamps.
+- `dispatch_events`: append-only configuration and receipt lifecycle audit, actor role/identity, JSON detail and timestamps; receipt_id is nullable for configuration events.
+- `handoff_notifications.dispatch_receipt_id`: nullable FK connecting one accepted receipt to its compatible legacy sent projection. Existing records are preserved.
+- Prepare/begin serialize with legacy notify mutation. Begin consumes prepared state once; no automatic resend, claim, finish or evidence approval occurs.
+- Unresolved receipts fence role execution release/replacement/boundary changes and upgrade/migration apply. References and host-state declarations are not human authorization or OS security.
+- See [dispatch guide](dispatch.md). Migration 1-19 remain unchanged; incompatible preexisting table collisions are refused without replacing data.
 
 ## Schema 19: delegation_safety_contracts (0.7.0.dev4)
 

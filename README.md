@@ -1,5 +1,11 @@
 # Baton
 
+Unreleased development `0.7.0.dev5` adds schema-20 host-assisted dispatch receipts. This is local
+bookkeeping, not automatic messaging: opt in per attempt, prepare/begin once, record host facts,
+and reconcile uncertain results without automatic resend. Sender/receiver reservations and separate
+human host authorization are required. See [dispatch guide](docs/dispatch.md), `baton help dispatch`,
+and `baton guide show dispatch`. Existing installations are unchanged until explicitly upgraded/migrated.
+
 English (primary) | [한국어 안내](README.ko.md)
 
 English documentation is the canonical source for behavior and command semantics. The Korean guide provides an overview and navigation to the canonical documents; when the two differ, follow the English document and the installed CLI help.

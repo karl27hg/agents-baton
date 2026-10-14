@@ -400,4 +400,15 @@ Migration 18 preserves unambiguous live identities and adds boundaries with empt
 
 ## Delegation Safety (0.7.0.dev4)
 
-Schema 19 adds CR-body-only revision grants and distinguishes legacy undeclared handoffs from explicit read-only work. New CR review claims respect global/role stop and shift expiry; already-claimed decisions and release remain possible afterward. Reviewer and author submit/resubmit commands honor explicit identity, environment/file identity, then bound-owner fallback. Endpoint termination is blocked during an active execution reservation. Upgrade preflight rehearses migrations in memory and reports reservations and conflicts without leaking tokens. Read the [upgrade guide](upgrade-guide.md) before migrating or revising project `AGENTS.md`. Automatic delegation, parent/child project management, and a server/gateway remain development plans, not available features.
+Schema 19 adds CR-body-only revision grants and distinguishes legacy undeclared handoffs from explicit read-only work. New CR review claims respect global/role stop and shift expiry; already-claimed decisions and release remain possible afterward. Reviewer and author submit/resubmit commands honor explicit identity, environment/file identity, then bound-owner fallback. Endpoint termination is blocked during an active execution reservation. Upgrade preflight rehearses migrations in memory and reports reservations and conflicts without leaking tokens. Read the [upgrade guide](upgrade-guide.md) before migrating or revising project `AGENTS.md`. Schema 20 adds optional dispatch bookkeeping, not automatic host messaging. Actual delegation, parent/child management, and a server/gateway remain development plans.
+
+## Host-assisted Receipts (0.7.0.dev5)
+
+Read `baton guide show dispatch` before opting in. A sender needs handoff.register and a matching reservation
+token; the recipient needs its own reservation. Configure one ready handoff/attempt, prepare, then begin once
+after current host idle/endpoint and direct human authorization checks. Prepare alone never permits sending.
+Record actual host results; unknown or sending after crash is not permission to resend. Never use ordinary
+notify record/retry for a dispatch-owned attempt, including dispatch_prepared/sending/unknown/rejected candidates.
+Reconcile unresolved receipts before either role's execution release, endpoint/boundary change, migration or upgrade.
+Receivers use only their own token to claim/report; never put tokens in a wake-up hint or audit reference.
+Host accepted/final and completion_reported do not approve evidence or release Gates/milestones. No App transport is installed.

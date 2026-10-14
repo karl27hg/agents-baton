@@ -265,7 +265,7 @@ class HostAssistedMock(unittest.TestCase):
         with baton.connect(self.box.db) as con:
             safe = json.dumps([result, self.host.deliveries, [dict(row) for row in con.execute("select * from mock_opt_ins")],
                                [dict(row) for row in con.execute("select * from mock_receipts")], [dict(row) for row in con.execute("select * from mock_events")]])
-            self.assertEqual(con.execute("select max(version) from schema_migrations").fetchone()[0], 19)
+            self.assertEqual(con.execute("select max(version) from schema_migrations").fetchone()[0], baton.LATEST_SCHEMA_VERSION)
         for token in self.box._tokens.values():
             self.assertNotIn(token, safe)
         self.assertTrue(self.host.deliveries[0]["mock_only"])

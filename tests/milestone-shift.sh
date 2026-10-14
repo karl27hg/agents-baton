@@ -280,11 +280,21 @@ with sqlite3.connect(sys.argv[1]) as con:
     con.execute("drop table milestone_events")
     con.execute("drop table milestone_handoffs")
     con.execute("drop table milestones")
+    if "dispatch_receipt_id" in {row[1] for row in con.execute("pragma table_info(handoff_notifications)")}:
+        con.execute("alter table handoff_notifications drop column dispatch_receipt_id")
+    con.execute("drop table if exists dispatch_events")
+    con.execute("drop table if exists dispatch_scopes")
+    con.execute("drop table if exists dispatch_receipts")
     con.execute("drop table if exists handoff_cr_body_grants")
     con.execute("drop table if exists role_executions")
     con.execute("drop table if exists role_boundaries")
     con.execute("drop table if exists handoff_write_paths")
-    con.execute("delete from schema_migrations where version in (17, 18, 19)")
+    con.execute("delete from schema_migrations where version in (17, 18, 19, 20)")
+    if "dispatch_receipt_id" in {row[1] for row in con.execute("pragma table_info(handoff_notifications)")}:
+        con.execute("alter table handoff_notifications drop column dispatch_receipt_id")
+    con.execute("drop table if exists dispatch_events")
+    con.execute("drop table if exists dispatch_scopes")
+    con.execute("drop table if exists dispatch_receipts")
     con.execute("drop table if exists handoff_cr_body_grants")
     con.execute("drop table if exists role_executions")
     con.execute("drop table if exists role_boundaries")
@@ -292,7 +302,7 @@ with sqlite3.connect(sys.argv[1]) as con:
     con.execute("delete from schema_migrations where version = 16")
 PY
 "$CLI" --db "$MIGRATION_DB" migrate \
-  | grep 'schema=15->19 applied=16:milestone_shift_boundaries,17:execution_boundary_modes,18:single_agent_role_boundaries,19:delegation_safety_contracts' >/dev/null
+  | grep 'schema=15->20 applied=16:milestone_shift_boundaries,17:execution_boundary_modes,18:single_agent_role_boundaries,19:delegation_safety_contracts,20:durable_dispatch_receipts' >/dev/null
 "$CLI" --db "$MIGRATION_DB" role permission-list sm \
   | grep $'^sm\tmilestone.create$' >/dev/null
 "$CLI" --db "$MIGRATION_DB" role permission-list sm \
@@ -303,7 +313,7 @@ PY
   | grep $'^planning\tmilestone.close$' >/dev/null
 "$CLI" --db "$MIGRATION_DB" role permission-list release-manager \
   | grep $'^release-manager\thandoff.register$' >/dev/null
-"$CLI" --db "$MIGRATION_DB" migrate --check | grep 'schema=19' >/dev/null
+"$CLI" --db "$MIGRATION_DB" migrate --check | grep 'schema=20' >/dev/null
 
 PYTHONPATH="$ROOT/src" python3 - "$MIGRATION16_DB" <<'PY'
 import sqlite3
@@ -328,7 +338,7 @@ with sqlite3.connect(sys.argv[1]) as con:
     con.commit()
 PY
 "$CLI" --db "$MIGRATION16_DB" migrate \
-  | grep 'schema=16->19 applied=17:execution_boundary_modes,18:single_agent_role_boundaries,19:delegation_safety_contracts' >/dev/null
+  | grep 'schema=16->20 applied=17:execution_boundary_modes,18:single_agent_role_boundaries,19:delegation_safety_contracts,20:durable_dispatch_receipts' >/dev/null
 "$CLI" --db "$MIGRATION16_DB" milestone show MS-LEGACY-001 \
   | grep 'mode=milestone' >/dev/null
 "$CLI" --db "$MIGRATION16_DB" shift status | grep '^all' | grep 'active' >/dev/null

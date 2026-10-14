@@ -29,7 +29,16 @@ baton project info
 
 Review this guide, the bundled changelog entries newer than the project's previous version, and the version-matched bootstrap, worker, or planner guide before updating project instructions and explicitly resuming the applicable shifts. A shared pipx update never migrates every project automatically.
 
-## Unreleased Development: 0.7.0.dev4
+## Unreleased Development: 0.7.0.dev5
+
+Schema 20 adds default-off per-handoff/attempt dispatch scopes, durable receipts/events, and a nullable
+legacy notification link without modifying migration 1-19 or replacing workflow/identity data. Read
+`baton guide show dispatch`. Stop/drain with the old compatible executable before software replacement;
+the new executable cannot run ordinary workflow/stop commands against an unmigrated old schema.
+Reconcile prepared/sending/unknown receipts before releasing either role's execution or moving/upgrading the DB.
+Preflight reports unresolved receipts without tokens and migration/apply refuses them. Unknown is never a resend instruction.
+Existing notify remains available for unowned attempts; dispatch-owned attempts must use dispatch record/status.
+Do not import development mock tables or treat approval references as App credentials. Actual host transport is not installed.
 
 This source version includes schema v16 milestone foundations, schema v17 execution-boundary modes, schema v18 single-agent role boundaries, and schema v19 delegation safety contracts. It is not the installed stable release and should be validated in an isolated virtual environment or temporary pipx home before any shared executable is replaced.
 

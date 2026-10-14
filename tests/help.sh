@@ -26,7 +26,7 @@ grep -- '--source-db SOURCE_DB' "$TMP/migrate-command.txt" >/dev/null
 grep -- '--plan-token PLAN_TOKEN' "$TMP/migrate-command.txt" >/dev/null
 "$CLI" help upgrade preflight | grep 'global maintenance stop' >/dev/null
 
-"$CLI" help guide show | grep '{bootstrap,worker,planner,git,upgrade,changelog}' >/dev/null
+"$CLI" help guide show | grep '{bootstrap,worker,planner,git,upgrade,changelog,dispatch}' >/dev/null
 "$CLI" help workspace check | grep -- '--job JOB_ID' >/dev/null
 "$CLI" help workspace events | grep -- '--limit LIMIT' >/dev/null
 "$CLI" help handoff successors | grep 'without assigning work' >/dev/null
@@ -92,3 +92,5 @@ echo "OK command help"
 "$CLI" help agent execution-acquire | grep -- '--device-id' >/dev/null
 "$CLI" help cr create-handoff | grep -- '--write-path' >/dev/null
 "$CLI" help | grep -- '--execution-token' >/dev/null
+"$CLI" help dispatch begin | grep -- '--host-state' >/dev/null
+"$CLI" help dispatch record | grep -- '--reconcile' >/dev/null

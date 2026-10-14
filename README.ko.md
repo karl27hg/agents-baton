@@ -1,5 +1,11 @@
 # Baton 한국어 안내
 
+미배포 개발 버전 `0.7.0.dev5`는 schema 20의 host-assisted dispatch receipt를 추가합니다.
+자동 메시지 전송이 아니라 attempt별 opt-in·준비·단일 begin·결과 기록 기능이며, 불명확한 결과는
+자동 재전송하지 않습니다. Sender/receiver 점유와 별도 인간 전송 승인이 필요합니다.
+[Dispatch 가이드](docs/dispatch.md), `baton help dispatch`, `baton guide show dispatch`를 참고하세요.
+명시적으로 업그레이드·migration하기 전에는 기존 설치본에 영향을 주지 않습니다.
+
 [English (primary)](README.md) | 한국어 안내
 
 이 문서는 Baton을 한국어로 빠르게 이해하고 설정하기 위한 안내서입니다. 동작과 명령의 기준 문서는 영문 [README.md](README.md) 및 각 영문 상세 문서입니다. 번역과 영문 내용이 다르면 영문 문서와 설치된 CLI의 `--help` 출력을 우선합니다.

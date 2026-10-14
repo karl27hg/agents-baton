@@ -68,11 +68,16 @@ import sys
 with sqlite3.connect(sys.argv[1]) as source, sqlite3.connect(sys.argv[2]) as target:
     source.backup(target)
 with sqlite3.connect(sys.argv[2]) as con:
+    if "dispatch_receipt_id" in {row[1] for row in con.execute("pragma table_info(handoff_notifications)")}:
+        con.execute("alter table handoff_notifications drop column dispatch_receipt_id")
+    con.execute("drop table if exists dispatch_events")
+    con.execute("drop table if exists dispatch_scopes")
+    con.execute("drop table if exists dispatch_receipts")
     con.execute("drop table if exists handoff_cr_body_grants")
     con.execute("drop table if exists role_executions")
     con.execute("drop table if exists role_boundaries")
     con.execute("drop table if exists handoff_write_paths")
-    con.execute("delete from schema_migrations where version in (7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19)")
+    con.execute("delete from schema_migrations where version in (7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20)")
     con.execute("drop table notification_observations")
     con.execute("drop table handoff_outcome_crs")
     con.execute("drop table handoff_notifications")

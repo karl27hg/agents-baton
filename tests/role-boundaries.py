@@ -267,15 +267,18 @@ class Boundaries(unittest.TestCase):
         job = self.job(path='src/backend/api.py')
         self.run_cli('stop','--all','--reason','Upgrade')
         with sqlite3.connect(self.db) as con:
+            con.execute('alter table handoff_notifications drop column dispatch_receipt_id')
+            for table in ('dispatch_events', 'dispatch_scopes', 'dispatch_receipts'):
+                con.execute('drop table '+table)
             con.execute('drop table handoff_cr_body_grants')
-            con.execute('delete from schema_migrations where version=19')
+            con.execute('delete from schema_migrations where version>=19')
             before = con.execute('select * from handoff_jobs').fetchall()
         result = json.loads(self.run_cli('upgrade','preflight','--format','json').stdout)
-        self.assertEqual(result['pending_migrations'],['19:delegation_safety_contracts'])
+        self.assertEqual(result['pending_migrations'],['19:delegation_safety_contracts','20:durable_dispatch_receipts'])
         self.run_cli('migrate')
         with sqlite3.connect(self.db) as con:
             self.assertEqual(con.execute('select * from handoff_jobs').fetchall(),before)
-            self.assertEqual(con.execute('select max(version) from schema_migrations').fetchone()[0],19)
+            self.assertEqual(con.execute('select max(version) from schema_migrations').fetchone()[0],20)
         payload = json.loads(self.run_cli('handoff','show',job,'--format','json').stdout)
         self.assertEqual(payload['write_paths'],['src/backend/api.py'])
 
@@ -313,7 +316,8 @@ class Boundaries(unittest.TestCase):
 
     def legacy(self, conflict=False):
         with sqlite3.connect(self.db) as con:
-            for table in ('handoff_cr_body_grants','role_executions','role_boundaries','handoff_write_paths'):
+            con.execute('alter table handoff_notifications drop column dispatch_receipt_id')
+            for table in ('dispatch_events','dispatch_scopes','dispatch_receipts','handoff_cr_body_grants','role_executions','role_boundaries','handoff_write_paths'):
                 con.execute('drop table '+table)
             con.execute('delete from schema_migrations where version>=18')
             for agent in ('backend-one','backend-two') if conflict else ('backend-one',):

@@ -85,7 +85,10 @@
 14 notification_recovery
 15 outcome_links_and_notification_observations
 16 milestone_shift_boundaries
-14 notification_recovery
+17 execution_boundary_modes
+18 single_agent_role_boundaries
+19 delegation_safety_contracts
+20 durable_dispatch_receipts
 ```
 
 `baton upgrade preflight`는 실행 파일 교체 전에 인식 가능한 구버전 schema도 검사할 수 있는 읽기 전용 운영 점검입니다. 명시적인 global stop을 요구하고 blocker object ID를 출력합니다. Migration 후에는 `baton migrate --check`로 DB가 현재 binary가 아는 최신 schema version인지 확인합니다.
@@ -955,6 +958,16 @@ gate_events가 모든 소유권 및 lifecycle 결정을 기록
 - `role_executions`: role_id PRIMARY KEY/FK, generation, nullable UNIQUE token, device_id/session_id/process_id, acquired_at/released_at. An active token is a non-expiring cooperative reservation; release clears only token and retains generation/runtime metadata. Not an OS process lease or security credential.
 - `handoff_write_paths`: job_id PRIMARY KEY/FK, write_paths JSON text. No historical write grant is inferred. Schema 19 distinguishes missing declarations from explicit empty read-only declarations.
 - Migration rejects conflicting live/routing identities transactionally and preserves all historical workflow/session rows. No automatic merge/deletion. Same DB authority is required for concurrency guarantees.
+
+## Schema 20: durable_dispatch_receipts (0.7.0.dev5)
+
+- `dispatch_scopes`: 기본 off인 job/attempt별 opt-in. Sender/receiver identity, local endpoint/session, generation과 감사 reference를 기록한다. PK는 (job_id, attempt)다.
+- `dispatch_receipts`: UUID PK와 unique(job_id, attempt). Prepared/sending/host_accepted/rejected/unknown 상태, 비밀이 아닌 reference/reason, notification_id와 timestamp를 기록한다.
+- `dispatch_events`: 설정·receipt 상태 변경과 actor의 append-only audit. 설정 이벤트는 receipt_id가 null이다.
+- `handoff_notifications.dispatch_receipt_id`: 호환 sent projection을 연결하는 nullable FK. 기존 기록을 삭제하지 않는다.
+- Prepare/begin과 legacy notify 기록은 직렬화한다. Begin은 한 번만 소비하며 자동 재전송·claim·finish·evidence 승인을 하지 않는다.
+- 미확정 receipt는 role 점유 해제·교체·boundary 변경, upgrade/migration apply를 막는다. Reference와 host-state 선언은 인간 승인이나 OS 보안이 아니다.
+- [Dispatch 가이드](dispatch.md)를 참고한다. Migration 1~19는 유지하며 기존 테이블명 충돌은 데이터를 대체하지 않고 거부한다.
 
 ## Schema 19: delegation_safety_contracts (0.7.0.dev4)
 

@@ -69,9 +69,13 @@ def command_audit(args: argparse.Namespace) -> int:
     gate_params = list(params)
     milestone_conditions = list(conditions)
     milestone_params = list(params)
+    dispatch_conditions = list(conditions)
+    dispatch_params = list(params)
     workspace_conditions = list(conditions)
     workspace_params = list(params)
     if args.job:
+        dispatch_conditions.append("job_id = ?")
+        dispatch_params.append(args.job)
         handoff_conditions.append("job_id = ?")
         handoff_params.append(args.job)
         cr_conditions.append("0")
@@ -80,6 +84,7 @@ def command_audit(args: argparse.Namespace) -> int:
         workspace_conditions.extend(("entity_type = 'handoff'", "entity_id = ?"))
         workspace_params.append(args.job)
     if args.cr:
+        dispatch_conditions.append("0")
         cr_conditions.append("cr_id = ?")
         cr_params.append(args.cr)
         handoff_conditions.append("0")
@@ -88,6 +93,7 @@ def command_audit(args: argparse.Namespace) -> int:
         workspace_conditions.extend(("entity_type = 'cr'", "entity_id = ?"))
         workspace_params.append(args.cr)
     if args.gate:
+        dispatch_conditions.append("0")
         gate_conditions.append("gate_name = ?")
         gate_params.append(args.gate)
         handoff_conditions.append("0")
@@ -95,6 +101,7 @@ def command_audit(args: argparse.Namespace) -> int:
         milestone_conditions.append("0")
         workspace_conditions.append("0")
     if args.milestone:
+        dispatch_conditions.append("0")
         milestone_conditions.append("milestone_id = ?")
         milestone_params.append(args.milestone)
         handoff_conditions.append("0")
@@ -105,6 +112,7 @@ def command_audit(args: argparse.Namespace) -> int:
     handoff_where = " and ".join(handoff_conditions) if handoff_conditions else "1"
     cr_where = " and ".join(cr_conditions) if cr_conditions else "1"
     gate_where = " and ".join(gate_conditions) if gate_conditions else "1"
+    dispatch_where = " and ".join(dispatch_conditions) if dispatch_conditions else "1"
     milestone_where = " and ".join(milestone_conditions) if milestone_conditions else "1"
     workspace_where = " and ".join(workspace_conditions) if workspace_conditions else "1"
     limit = " limit ?" if args.limit else ""
@@ -176,6 +184,11 @@ def command_audit(args: argparse.Namespace) -> int:
               from milestone_events
               where {milestone_where}
               union all
+              select id as event_id, created_at, 'dispatch' as source, job_id as target_id,
+                event_type, actor_id as actor, actor_role, null as from_status, null as to_status, detail as message
+              from dispatch_events
+              where {dispatch_where}
+              union all
               select
                 id as event_id,
                 created_at,
@@ -203,6 +216,7 @@ def command_audit(args: argparse.Namespace) -> int:
             + cr_params
             + gate_params
             + milestone_params
+            + dispatch_params
             + workspace_params
             + limit_params,
         ).fetchall()
@@ -248,6 +262,7 @@ def command_summary(args: argparse.Namespace) -> int:
             "change_requests": count_by_status(con, "change_requests"),
             "gates": count_by_status(con, "workflow_gates"),
             "milestones": count_by_status(con, "milestones"),
+            "dispatch_receipts": [row_dict(row) for row in con.execute("select state as status,count(*) as count from dispatch_receipts group by state order by state")],
             "failure_reviews": [
                 row_dict(row)
                 for row in con.execute(
@@ -267,6 +282,7 @@ def command_summary(args: argparse.Namespace) -> int:
                     "select count(*) from milestone_events"
                 ).fetchone()[0],
                 "workspace_events": con.execute("select count(*) from workspace_events").fetchone()[0],
+                "dispatch_events": con.execute("select count(*) from dispatch_events").fetchone()[0],
             },
         }
     if args.format == "json":
@@ -295,6 +311,10 @@ def command_summary(args: argparse.Namespace) -> int:
     for row in summary["milestones"]:
         print(f"{row['status']}: {row['count']}")
     print("")
+    print("Dispatch Receipts:")
+    for row in summary["dispatch_receipts"]:
+        print(f"{row['status']}: {row['count']}")
+    print("")
     print("Failure Reviews:")
     for row in summary["failure_reviews"]:
         print(f"{row['status']}: {row['count']}")
@@ -305,6 +325,7 @@ def command_summary(args: argparse.Namespace) -> int:
     print(f"gate_events: {summary['events']['gate_events']}")
     print(f"milestone_events: {summary['events']['milestone_events']}")
     print(f"workspace_events: {summary['events']['workspace_events']}")
+    print(f"dispatch_events: {summary['events']['dispatch_events']}")
     return 0
 
 

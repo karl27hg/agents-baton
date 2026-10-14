@@ -262,13 +262,13 @@ with sqlite3.connect(sys.argv[1]) as con:
         drop table if exists role_executions;
         drop table if exists role_boundaries;
         drop table if exists handoff_write_paths;
-        delete from schema_migrations where version in (14, 15, 16, 17, 18, 19);
+        delete from schema_migrations where version in (14, 15, 16, 17, 18, 19, 20);
         """
     )
 PY
 
 MIGRATION_OUTPUT="$("$CLI" --db "$LEGACY_DB" migrate)"
-grep 'schema=13->19 applied=14:notification_recovery,15:outcome_links_and_notification_observations,16:milestone_shift_boundaries,17:execution_boundary_modes,18:single_agent_role_boundaries,19:delegation_safety_contracts' <<<"$MIGRATION_OUTPUT" >/dev/null
+grep 'schema=13->20 applied=14:notification_recovery,15:outcome_links_and_notification_observations,16:milestone_shift_boundaries,17:execution_boundary_modes,18:single_agent_role_boundaries,19:delegation_safety_contracts,20:durable_dispatch_receipts' <<<"$MIGRATION_OUTPUT" >/dev/null
 grep "Agent action: read 'baton guide show upgrade' and 'baton guide show changelog', then review project AGENTS.md" \
   <<<"$MIGRATION_OUTPUT" >/dev/null
 python3 - "$LEGACY_DB" "$LEGACY_JOB" <<'PY'
@@ -287,6 +287,6 @@ if rows != [(1, None, None), (2, None, None)]:
 if quick_check != "ok":
     raise SystemExit("migrated database failed quick_check")
 PY
-"$CLI" --db "$LEGACY_DB" migrate --check | grep 'schema=19' >/dev/null
+"$CLI" --db "$LEGACY_DB" migrate --check | grep 'schema=20' >/dev/null
 
 echo "OK RC8 notification recovery db=$DB legacy=$LEGACY_DB"
