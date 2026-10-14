@@ -114,3 +114,6 @@ dev5/schema 20 CLI/DB migration, legacy notify 중복 방지와 capacity pin을 
 [제품 검증 결과](../verification/product-dispatch-receipts.ko.md): 전체 39종 통과, 제품 receipt 시나리오 16개 포함.
 실제 receiver endpoint와 전송 범위는 아직 지정되지 않았다. App token/turn lifecycle과 실제 동작 검증은
 후속으로 남는다. 운영 migration·설치 교체, 실제 adapter 전송, scheduler/daemon은 수행하지 않았다.
+
+제품 통합은 2026-10-14 `d650b19`로 커밋했다. [실제 App 시험 체크리스트](mac-app-dispatch-trial.ko.md)에
+대상 지정·승인 조건을 정리했다. 사용자가 확인한 뒤 별도 승인하므로 현재 단계는 전송하지 않는다.

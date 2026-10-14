@@ -49,7 +49,9 @@
 
 ## 실제 적용 전 조건
 
-- 이번 receipt 통합 변경은 새 로컬 commit·push·tag·설치로 이어지지 않았다. 선행 mock만 54f7e4c로 커밋했다.
+- 2026-10-13 검증 당시 receipt 통합은 미커밋이었다. 2026-10-14 사용자 지시로 `d650b19`에 커밋했다.
+  현재 코드·테스트가 검증 복사본과 일치함을 확인했으며 기능 테스트는 재실행하지 않았다.
+  Push·tag·설치·실제 App 전송은 하지 않았다. [실제 시험 준비](../plans/mac-app-dispatch-trial.ko.md)는 승인 대기다.
 - 배포 전 문서/guide gap 재검토와 배포 승인이 필요하다. 운영 DB는 이전 executable로 stop/drain,
   unresolved receipt 확인·reconciliation, process stop 확인·release, backup/preflight, software 교체,
   명시적 migrate/check, AGENTS.md 재검토 및 명시적 resume 순서로 진행한다.

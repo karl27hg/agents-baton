@@ -7,7 +7,7 @@
 - 최초 검토 기준: 로컬 `0.7.0.dev3`, schema 18; 당시 HEAD `38e4ec3` / v0.6.0
 - 후속 구현: 로컬 unreleased `0.7.0.dev4`, schema 19 (운영 설치본 변경 없음)
 - 로컬 체크포인트: `ebf5cb9`, `codex/dev4-checkpoint` (2026-10-13; 원격 미푸시)
-- Mock/조사 체크포인트: `54f7e4c`. 후속 제품 receipt 구현은 로컬 `0.7.0.dev5` / schema 20이며 미커밋·미배포다.
+- Mock/조사 체크포인트: `54f7e4c`. 제품 receipt는 `d650b19` (2026-10-14), 로컬 `0.7.0.dev5` / schema 20이며 미배포다.
 - 목표: 등록된 Baton 업무를 기존 작업에 전달하고, claim과 완료 evidence를 확인하는 선택적 연동
 - 계획 작성 뒤 사용자 승인으로 BATON-DEV-M1/M2의 source·테스트·가이드를 보완했다. 운영 DB,
   설치본, 실제 작업 및 원격 저장소는 변경하지 않는다.
@@ -26,6 +26,7 @@
 8. [M4 host-assisted 계획](host-assisted-delegation-m4.ko.md): mock·제품 receipt 구현과 남은 실제 host 검증 범위.
 9. [Host-assisted Mock 계약](../decisions/host-assisted-mock-contracts.ko.md): 권장 세부 계약의 mock 구현 범위와 제품 적용 경계.
 10. [제품 receipt 계약](../decisions/product-dispatch-receipts.ko.md)과 [직접 검증 기록](../verification/product-dispatch-receipts.ko.md): schema 20 CLI/DB 통합 및 실제 host 미검증 범위.
+11. [Mac 실제 전송 시험 준비](mac-app-dispatch-trial.ko.md): 사용자가 확인할 대상표, 직접 승인 예시와 승인 이후 절차.
 
 이 계획은 앞선 결정의 역할·실행 경계를 유지한다. 버전과 schema 변경은 해당 단계의 실제 diff와
 migration 필요성을 확인한 뒤 정하며, 마일스톤 하나마다 버전을 올리지는 않는다.
@@ -272,3 +273,6 @@ Claim/finish에는 실제 CLI를 사용하지만 host callback과 승인, 단계
 검증된 mock은 `54f7e4c`로 커밋했다. 제품 통합은 별도 로컬 dev5/schema 20으로 진행했으며,
 [제품 실행 기록](../verification/product-dispatch-receipts.ko.md)에 migration·legacy notify·capacity·guide
 검증을 기록했다. 최종 전체 39종 통과. 실제 App 전송·운영 migration·설치·push/tag는 하지 않았다.
+
+2026-10-14 제품 통합을 `d650b19`로 커밋했다. 코드·테스트는 위 검증 복사본과 일치하며 기능 테스트를
+재실행하지 않았다. [실제 전송 준비](mac-app-dispatch-trial.ko.md)는 대상 지정·직접 승인 대기 상태다.

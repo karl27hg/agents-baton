@@ -143,3 +143,9 @@ records implementation and final isolated 39-suite verification, including 16 pr
 Schema 20 adds durable scopes/receipts/events, single-use begin, legacy notification projection and receiver
 capacity pinning. Read `baton guide show dispatch` for the operating contract. This is not a live App
 transport test, release, operational migration, or installation replacement.
+
+[`plans/mac-app-dispatch-trial.ko.md`](plans/mac-app-dispatch-trial.ko.md) is the pending live-trial
+checklist: exact existing local sender/receiver IDs, a disposable shared authority DB, direct human
+authorization in the sending chat, one read-only handoff, and explicit failure/verification limits.
+Product integration is committed as `d650b19`; no live message, installation replacement, or release
+is authorized by this checklist. The user must confirm targets and approve the trial before execution.
