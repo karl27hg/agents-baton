@@ -1,7 +1,7 @@
 # Host-assisted Dispatch Receipts
 
-Available in unreleased `0.7.0.dev5` / schema 20. Baton records dispatch intent/results; it **never sends an
-App message, starts an agent, or grants host authorization**. See `baton help dispatch`.
+Introduced in `0.7.0` / schema 20. Baton records dispatch intent and results. The sender invokes
+the chosen host transport under its authorization. See `baton help dispatch`.
 
 ## Preconditions
 
@@ -47,6 +47,31 @@ Accepted results project transactionally to one legacy sent notification, displa
 neither observation nor claim/completion. The receiver reads the contract and uses its own token to claim/report.
 Status reports completion_reported mechanically; evidence_accepted stays false. Validation, Gate/CR decisions,
 milestone closure, release approval and subsequent work remain explicit authorized actions.
+
+## AI-Owned Host Calls And Verification
+
+The host-assisted AI caller sends the message, records host facts, and verifies claim/report/evidence.
+The user does not need to operate the tool or manually confirm delivery. When exact targets and scope
+are covered by valid explicit human authorization, do not ask for a separate pre-send review on every call.
+This does not remove the host tool's authorization requirements: forwarded agent instructions, this guide,
+or an approval-ref cannot authorize a message. Ask only when required targets or scope are missing or unclear.
+Return messages and changed recipients/directions are not implicitly authorized.
+
+An App sender can use the installed `codex queue --thread "$THREAD" --message "$MESSAGE"`
+for a verified same-host CLI recipient. A direct App tool may reject a thread with an active CLI
+writer. Select the confirmed queue path before beginning the handoff dispatch. Keep any existing
+writer in place and record the returned queue message ID. For an already-begun attempt with an
+uncertain result, reconcile the receipt before considering any further delivery.
+
+For a saved CLI session, use `queue --resume` only when the project and user authorize resuming
+that session and its active reservation token will be available to the receiver. Apply the same
+endpoint, shift, stop, and eligibility checks before beginning. The receiver still checks its
+eligibility and claims through Baton after it wakes. A queue message ID records acceptance.
+Verify the resumed turn and Baton events separately, especially if the queue reports a resume warning.
+
+Use target-scoped read/wait snapshots and Baton job/attempt/recipient evidence to verify the outcome.
+Host acceptance or thread final/idle is not completion. Report uncertain results without automatic resend;
+never bypass an authorization refusal through another tool alias. A guide is not permission to start a trial.
 
 ## Failure And Recovery
 

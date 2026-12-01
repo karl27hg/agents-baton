@@ -275,4 +275,6 @@ Claim/finish에는 실제 CLI를 사용하지만 host callback과 승인, 단계
 검증을 기록했다. 최종 전체 39종 통과. 실제 App 전송·운영 migration·설치·push/tag는 하지 않았다.
 
 2026-10-14 제품 통합을 `d650b19`로 커밋했다. 코드·테스트는 위 검증 복사본과 일치하며 기능 테스트를
-재실행하지 않았다. [실제 전송 준비](mac-app-dispatch-trial.ko.md)는 대상 지정·직접 승인 대기 상태다.
+재실행하지 않았다. [실제 전송 준비](mac-app-dispatch-trial.ko.md)는 정확한 대상·승인 범위 확정이 남았다.
+후속 사용자 지시로 전송 전 사용자 재확인 gate를 제거했다. 에이전트가 전송·완료 확인을 담당하며
+[실행 가이드](../guides/mac-app-dispatch-validation.ko.md)의 host 승인·범위 검사는 유지한다.

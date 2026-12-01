@@ -144,8 +144,42 @@ Schema 20 adds durable scopes/receipts/events, single-use begin, legacy notifica
 capacity pinning. Read `baton guide show dispatch` for the operating contract. This is not a live App
 transport test, release, operational migration, or installation replacement.
 
-[`plans/mac-app-dispatch-trial.ko.md`](plans/mac-app-dispatch-trial.ko.md) is the pending live-trial
+[`plans/mac-app-dispatch-trial.ko.md`](plans/mac-app-dispatch-trial.ko.md) is the initial live-trial
 checklist: exact existing local sender/receiver IDs, a disposable shared authority DB, direct human
 authorization in the sending chat, one read-only handoff, and explicit failure/verification limits.
 Product integration is committed as `d650b19`; no live message, installation replacement, or release
-is authorized by this checklist. The user must confirm targets and approve the trial before execution.
+is authorized by this checklist. Agents match exact targets and scope to valid human authorization;
+they do not require a separate human pre-send review or manual delivery confirmation.
+
+[`guides/mac-app-dispatch-validation.ko.md`](guides/mac-app-dispatch-validation.ko.md) describes
+AI-owned sending, receipt recording, read/wait completion verification, a minimal wake-up prompt,
+and stop/reconciliation rules. The 2026-10-14 user clarification removes the earlier manual-review
+gate, not the host tool's authorization requirements. Ambiguous targets or scope still require clarification.
+
+[`verification/codex-cli-local-preflight.ko.md`](verification/codex-cli-local-preflight.ko.md)
+records the separate interactive-shell CLI check. The selected local npm package reports metadata
+version 0.121.0 but cannot execute because its native binary is missing. This initial result is historical;
+the following temporary-install check verifies command support, not live delivery.
+
+[`verification/codex-cli-01621-isolated.ko.md`](verification/codex-cli-01621-isolated.ko.md)
+records the approved temporary CLI 0.162.1 installation, five passing command/parser checks and
+separate PTY help check. Existing global CLI/Baton entry files remained unchanged. No authenticated
+session, message delivery or Baton integration was exercised; the GCP delivery report remains user-provided evidence.
+
+[`verification/codex-cli-two-session-e2e.ko.md`](verification/codex-cli-two-session-e2e.ko.md)
+records the subsequent approved two-session trial preparation: pinned dev5 source and a fresh schema-20 DB,
+before authenticated CLI sessions were available. The later release-gate record covers the live trial.
+[`guides/codex-cli-peer-verification-request.ko.md`](guides/codex-cli-peer-verification-request.ko.md)
+is a bounded request template for an already-authenticated external agent. Such a report is external
+execution evidence, not a direct reproduction in the current Mac temporary environment.
+
+[`verification/usd-cloud-host-messaging-report.ko.md`](verification/usd-cloud-host-messaging-report.ko.md)
+reviews the 2026-11-18 user-supplied Baton 0.6.0 report: the actual sender used a host MCP tool,
+not a shell queue command. It keeps earlier queue guidance and direct CLI help checks separate,
+documents optional message references in v0.6.0, and distinguishes supplemental conversation from a new job notification.
+Continuous Baton wait/watch is not required merely to verify this messaging flow; finite shift/stop rules still apply.
+
+[`verification/0.7.0-release-gate.ko.md`](verification/0.7.0-release-gate.ko.md) records the
+direct schema 15-to-20 migration, rollback on role collisions, isolated pipx upgrade from 0.6.0,
+and release regression checks. It also records an App-to-CLI receipt, claim, and finish via the
+local CLI queue, automatic resume using the retained execution token, and final 0.7.0 build checks.

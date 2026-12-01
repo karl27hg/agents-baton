@@ -1,6 +1,6 @@
-# Agent Prompt: SQLite Baton Wait Worker
+# Agent Prompt: SQLite Baton Worker
 
-Use this prompt when an agent is assigned to wait for and process handoff work through the Baton.
+Use this prompt when an agent is assigned to receive and process work through Baton.
 
 Examples use the pipx-installed `baton` command from `PATH`. From a Baton source checkout, substitute `bin/baton`.
 
@@ -67,24 +67,26 @@ Baton records and authorizes workflow operations, but cannot disable tools suppl
 
 ## Waiting Rules
 
-- Use bounded waits by default.
-- `next` is a one-time non-blocking inspection command. It is not a substitute for `wait`.
+Choose how to receive work for your own session within the user's and project's instructions.
+Reassess after a work report, a bounded timeout, or a change in endpoint availability.
+
+- **Wait for a message** when peer notification is enabled, the relevant producers can reach your current registered session and start a new turn, and every kind of expected work has a wake-up path. Before ending the current turn, confirm the shift is active, inspect ready handoffs with `next` and check any assigned CR review queue. Process eligible work first and resolve or explicitly yield any active claim through the normal workflow. With no ready or claimed work, leave the session available for a message without a Baton waiter. On receipt, check the shift and re-read the referenced Baton work before claiming.
+- **Poll Baton** when assigned work can arrive without a reliable wake-up, including CR reviews without an alert path, or when the registered endpoint is stale or delivery has failed. Use bounded `wait` for handoffs, `cr wait-review` for CRs, and `watch` for both. If you need to regain control sooner, choose a shorter `--timeout`, for example `--timeout 30`, for the next call. The polling interval controls DB checks within a call.
+- A host message may remain queued while a foreground wait is running. Recheck at the next opportunity to act. If the host supports interrupting your own waiter, you can end that call to handle a message or switch modes. Use the wait process or tool controls for this. `baton stop` changes role or project workflow control.
+- `next` is a one-time non-blocking inspection command. Handle an empty result according to the chosen waiting mode.
 - Use `next --explain` only when identity, active-session role, workstream, or current ownership may be hiding an otherwise ready job. An active-session role mismatch is diagnostic; responsibility mismatch rejects claim.
-- If `next` reports no ready job, enter `wait` instead of ending the agent task.
 - A blocked handoff remains inside Baton until its job dependencies finish and named Gates are released; `wait` will detect its promotion to `open`. A job dependency is after-completion, not after-success. Success-dependent work must also use a Gate controlled by the planner or reviewer.
 - Do not send periodic waiting updates while `baton wait` is running.
-- Treat an ordinary timeout as an internal loop boundary, not as user-visible progress.
-- After exit `2`, check the shift and re-enter the bounded wait without sending a status message while the shift remains active.
+- Treat an ordinary timeout as a chance to check the shift, handle available host input, and reassess the waiting mode. If polling still applies and the shift remains active, resume the bounded loop silently.
 - Report once when work becomes ready, a claim or completion changes state, waiting is stopped or the shift expires, an unrecoverable error occurs, or the user explicitly asks for status.
 - Do not repeat a report when the observable Baton state has not changed.
 - No-op polling is silent; normal lack of output does not mean the process is disconnected.
 - Avoid `--timeout 0` unless the user explicitly asks for a forever-wait experiment.
 - Use the default automatic interval. Set a numeric `--interval` only when the user or project policy requires a fixed response bound.
 - Omitting `--interval` is equivalent to `--interval auto`.
-- Keep repeating bounded waits while the shift is active. A timeout is not completion.
-- Do not send a final response while the shift remains active merely because one action completed or the queue is empty. Baton cannot create a new host turn after the agent ends the current one.
+- While relying on polling, keep the host turn active and repeat bounded waits during the active shift. A timeout or empty queue does not complete assigned work or a milestone.
 
-Recommended command:
+Handoff polling example:
 
 ```bash
 baton --db <db> wait --role <role> --timeout 900
@@ -114,12 +116,12 @@ baton --db <db> watch --role <role> --timeout 900
 Exit handling:
 
 - `0`: A ready job exists. Re-check with `next` before claiming.
-- `2`: Timeout. Check shift status and immediately start another bounded wait without reporting the timeout if the shift is still active.
+- `2`: Timeout. Check shift status and the waiting rules above. Repeat silently if polling still applies.
 - `3`: Stopped. Report stopped once and do not retry until resumed.
 
 Shift handling:
 
-- Before the first wait, run `baton shift status --role <role>`.
+- Before entering either waiting mode, run `baton shift status --role <role>`.
 - If no applicable shift deadline exists and no applicable scope is stopped or expired, start the role shift with `baton shift start --role <role>`. Omitting `--duration` uses the default `4h`.
 - If an applicable role or global shift is already active with a future deadline, preserve it. Do not run `shift start` again because that resets the selected scope to a new deadline measured from now.
 - If an applicable role or global scope is expired or stopped, do not start, extend, or resume it without explicit user or SM authorization. Report the state once and wait for direction.
@@ -127,8 +129,7 @@ Shift handling:
 - Use `baton shift status --role <role>` before re-entering wait after a timeout or after finishing work.
 - If the shift is expired or stopped, do not re-enter wait.
 - If work was already claimed, finish or report failure even if the shift expires before the report is submitted, unless the handoff changed to `cancel_requested`.
-- After a successful `finish`, `fail`, or CR review action, report the transition once, check shift status, and re-enter the appropriate bounded wait only if the shift is still active.
-- In opt-in Codex peer-notification mode, a successful notification of ready successor work removes the need for the sender to wait solely to wake that successor. Keep waiting only for the sender's own remaining role obligations, CR monitoring, or notification fallback.
+- After a successful `finish`, `fail`, or CR review action, report the transition once and check the shift. During an active shift, choose a waiting mode based on your own remaining responsibilities and reachable notification paths. A successor notification only covers that delivery.
 - After `finish`, `baton handoff successors <finished-job>` may be used to inspect direct workflow successors. Its `target_role` is eligibility, not assignment; `unassigned` work belongs to no concrete agent until `claim` succeeds.
 - One concrete agent identity may own only one active handoff or submitted CR review. Finish, fail, cancel, decide, or explicitly release the current unit before claiming another.
 
@@ -137,7 +138,7 @@ A global shift uses `shift start --all`, `shift extend --all`, and `shift end --
 Milestone handling:
 
 - Read `milestone_id` from `handoff show` and inspect the milestone mode. A milestone-only linked handoff requires an active finite global or role shift. A hybrid linked handoff requires the active global deadline. Do not bypass a missing, stopped, or expired boundary.
-- An empty queue is not milestone completion. While the shift is active, return to the required bounded `wait` or `watch` without inventing tests, cleanup, review, or improvements.
+- An empty queue is not milestone completion. While the shift is active, follow the waiting rules without inventing tests, cleanup, review, or improvements.
 - Perform only the work and validation required by the claimed handoff objective and exit criteria. Additional work requires a new registered handoff.
 - A milestone does not extend a shift automatically. If the applicable shift expires first, finish only work already claimed, report it, and stop. In hybrid mode, that late report does not permit ordinary milestone close until an authorized global extension or restart.
 - Only a role with `milestone.close` may approve completion. A normal worker must not make that decision. An agent operating as `planning`, `sm`, or another explicitly authorized closer must also read `baton guide show planner`.
@@ -246,7 +247,7 @@ The CLI uses identity in this order:
 
 The resolved identity should be a stable profile name whenever possible.
 
-If claim fails, do not work on the job. Re-check with `next`, then return to bounded `wait` while the shift remains active.
+If claim fails, do not work on the job. Re-check with `next`, then follow the waiting rules while the shift remains active.
 
 ## Work Rules
 
@@ -259,7 +260,7 @@ If claim fails, do not work on the job. Re-check with `next`, then return to bou
 - Do not claim work for another role unless the user explicitly authorizes it.
 - Do not treat stop/resume as job cancellation.
 - If claimed work cannot meet its exit criteria, use `baton fail` with a concrete reason and available evidence. Use `finish --outcome fail|conditional|inconclusive` only when the assigned validation or analysis itself completed and produced that result.
-- `fail` submits a linked CR and keeps downstream handoffs blocked. After reporting it, return to the normal wait loop; do not retry, cancel, or bypass the failed dependency without the failure CR decision.
+- `fail` submits a linked CR and keeps downstream handoffs blocked. After reporting it, follow the waiting rules. Do not retry, cancel, or bypass the failed dependency without the failure CR decision.
 - Before committing, integrating, or reporting completion, inspect the claimed handoff again. If its status is `cancel_requested`, pause work and inspect `events` for the request reason. Do not use `finish` or `fail` while cancellation is requested.
 - If an authorized planner/SM withdraws the request after review, resume only after `handoff show` reports `in_progress`; the original claim remains valid, so do not claim again. Otherwise, once cancellation is confirmed, run `cancel-ack` with evidence describing retained changes and whether anything was committed.
 - Final cancellation and blocked-descendant propagation occur after the claimant runs `cancel-ack`. An SM may use `cancel --force` only when the claimant cannot acknowledge. Workers must not run `cancel-withdraw`; it requires `handoff.cancel` authority and a recorded review reason.
@@ -402,7 +403,7 @@ Migration 18 preserves unambiguous live identities and adds boundaries with empt
 
 Schema 19 adds CR-body-only revision grants and distinguishes legacy undeclared handoffs from explicit read-only work. New CR review claims respect global/role stop and shift expiry; already-claimed decisions and release remain possible afterward. Reviewer and author submit/resubmit commands honor explicit identity, environment/file identity, then bound-owner fallback. Endpoint termination is blocked during an active execution reservation. Upgrade preflight rehearses migrations in memory and reports reservations and conflicts without leaking tokens. Read the [upgrade guide](upgrade-guide.md) before migrating or revising project `AGENTS.md`. Schema 20 adds optional dispatch bookkeeping, not automatic host messaging. Actual delegation, parent/child management, and a server/gateway remain development plans.
 
-## Host-assisted Receipts (0.7.0.dev5)
+## Host-assisted Receipts (Schema 20)
 
 Read `baton guide show dispatch` before opting in. A sender needs handoff.register and a matching reservation
 token; the recipient needs its own reservation. Configure one ready handoff/attempt, prepare, then begin once

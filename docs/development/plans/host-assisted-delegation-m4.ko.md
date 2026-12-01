@@ -116,4 +116,6 @@ dev5/schema 20 CLI/DB migration, legacy notify 중복 방지와 capacity pin을 
 후속으로 남는다. 운영 migration·설치 교체, 실제 adapter 전송, scheduler/daemon은 수행하지 않았다.
 
 제품 통합은 2026-10-14 `d650b19`로 커밋했다. [실제 App 시험 체크리스트](mac-app-dispatch-trial.ko.md)에
-대상 지정·승인 조건을 정리했다. 사용자가 확인한 뒤 별도 승인하므로 현재 단계는 전송하지 않는다.
+대상 지정·승인 조건을 정리했다. 후속 사용자 지시로 전송 전 사용자 재확인 gate를 제거했으며,
+전송·결과 확인은 [AI 실행 가이드](../guides/mac-app-dispatch-validation.ko.md)에 따른다.
+정확한 대상·host 승인 범위는 여전히 필요하고, 이번 문서 정리 단계에서는 전송하지 않는다.

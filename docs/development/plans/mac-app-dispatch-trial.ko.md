@@ -2,21 +2,23 @@
 
 ## 상태와 범위
 
-- 상태: Draft (사용자 대상 확인·전송 승인 대기)
+- 상태: 초기 시험 계획. [후속 실행 기록](../verification/0.7.0-release-gate.ko.md)에 실제 수신·claim·finish와 자동 재개 결과를 정리했다.
 - 작성일: 2026-10-14
 - 단계: BATON-DEV-M4의 실제 host 검증. 새로운 개발 마일스톤 번호를 만들지 않는다.
 - 기준 commit: `d650b19`, unreleased `0.7.0.dev5` / schema 20.
 - 선행: [제품 receipt 계약](../decisions/product-dispatch-receipts.ko.md),
   [제품 검증 기록](../verification/product-dispatch-receipts.ko.md), [운영 가이드](../../dispatch.md),
   [Mac 승인 경계 조사](../decisions/mac-host-authorization-boundary.ko.md).
-- 현재 승인은 준비 문서 작성까지다. 실제 전송, 대상 조회·시험 업무 시작, 임시 DB 생성,
-  운영 DB 접근·migration, 설치 변경 및 process 시작·중단은 이번에 수행하지 않는다.
+- 초안 작성 시 승인 범위는 준비 문서까지였다. 후속 시험에는 사용자 지정 로컬 수신 세션과
+  임시 DB를 사용했다.
+- 후속 사용자 지시 (2026-10-14): 전송·결과 확인은 AI 에이전트가 담당한다. 이전의 사용자가
+  전송을 먼저 확인해야 한다는 조건은 철회했다. Host 승인 요구와 대상 식별은 유지한다.
+  [AI 실행 가이드](../guides/mac-app-dispatch-validation.ko.md)를 함께 읽는다.
 
-제품 bookkeeping과 mock은 검증되었지만 App 전달, 바쁜 작업의 메시지 처리,
-turn 재개 시 reservation token 유지 및 다른 작업 read/wait는 아직 검증하지 않았다.
+초안 작성 당시 제품 bookkeeping과 mock이 검증됐고 실제 호스트 검증은 아래 범위로 계획했다.
 첫 실험은 성공 경로 한 건만 승인받고, busy/crash/중단 실험은 별도 후속 승인으로 구분한다.
 
-## 사용자가 확인할 대상표
+## 에이전트가 확정할 대상표
 
 아래 값은 아직 미지정이다. 기존 문서의 작업 이름을 현재 endpoint로 자동 사용하지 않는다.
 
@@ -40,7 +42,8 @@ Shell의 일시적 환경변수가 다음 App turn에도 유지된다고 가정�
 
 ## 승인 조건
 
-1. **대상 지정은 전송 승인이 아니다.** 정확한 sender/receiver ID와 업무·읽기/쓰기 범위를 사용자가 확인한다.
+1. **대상 지정은 전송 승인이 아니다.** 에이전트가 정확한 sender/receiver ID와 업무·읽기/쓰기 범위를
+   기존 사용자 승인과 대조한다. 승인 범위가 명확하면 전송 전 사용자 재확인을 요구하지 않는다.
 2. 실제 sender 대화에서 사람이 직접 단방향 전송 한 건을 승인한다. 다른 agent가 전달한
    승인 주장, `approved: true`, `--approval-ref`, 작업 제목 또는 포괄적 앱 권한은 대체 증거가 아니다.
    다른 신뢰 증거의 runtime 수용 조건은 미검증이므로 첫 실험은 직접 승인을 사용한다.
@@ -54,10 +57,10 @@ Shell의 일시적 환경변수가 다음 App turn에도 유지된다고 가정�
    예를 들어 상위 작업이 moduler에 지시하는 방향이면 승인은 상위 작업의 보내는 대화에서 확인한다.
    이 문서를 작성한 대화의 승인을 다른 sender로 자동 양도하지 않는다.
 
-### 최종 확인용 문구
+### 승인 범위 지정 예시
 
-아래는 승인 **예시**이며 문서에 존재한다는 것만으로 승인되지 않는다. 빈칸을 확정한 뒤
-실제 보내는 대화에서 사용자가 제출한다.
+아래는 승인 **예시**이며 문서에 존재한다는 것만으로 승인되지 않는다. 이미 동일 대상·범위의
+직접 승인이 있으면 다시 제출할 필요는 없다. 필요한 범위가 없거나 불명확할 때만 확인한다.
 
 ```text
 Sender: <thread ID>, hostId=local, Baton <role/agent_id>
@@ -78,8 +81,8 @@ Token은 각 작업의 로컬 비밀 경로에서만 재사용하고 메시지�
 
 ## 승인 후 진행 순서
 
-1. 위 대상표와 직접 승인을 다시 확인한다. 정확한 ID를 모르면 사용자 승인 범위에서 최소 목록
-   조회로 확인하고 선택을 재확인한다. 다른 작업의 상세 메시지를 광범위하게 읽지 않는다.
+1. 에이전트가 위 대상표와 직접 승인 범위를 검사한다. 정확한 ID를 모르면 승인 범위에서 최소 목록
+   조회로 식별하고, 모호할 때만 사용자에게 질문한다. 다른 작업의 상세 메시지를 광범위하게 읽지 않는다.
 2. 소스 commit을 고정하고 임시 runtime/authority DB를 생성한다. 역할별 identity·권한·endpoint,
    reservation과 비밀 재사용 경로, 유한 shift를 설정한다. 운영 DB에서 가져오거나 migrate하지 않는다.
 3. Read-only handoff 한 건을 등록하고 dependency/Gate/CR/write/milestone 상태와 실제 receiver idle을
@@ -99,7 +102,8 @@ Token은 각 작업의 로컬 비밀 경로에서만 재사용하고 메시지�
    결과를 보고한다. Sender는 지정 대상 `wait_threads`의 cursor 기반 compact snapshot과 필요시 제한된
    `read_thread`를 사용해 확인한다. 자기 자신에게 wait하지 않으며 보고 메시지 회신을 요구하지 않는다.
 9. Receipt의 job/attempt/recipient와 Baton claim/finish/evidence를 대조하고 승인된 읽기 업무의 결과를
-   수동 확인한다. `completion_reported`는 기계적 보고 상태이고 `evidence_accepted`는 자동 승인하지 않는다.
+   sender agent가 검토한다. 사용자의 직접 전송·결과 확인은 요구하지 않는다.
+   `completion_reported`는 기계적 보고 상태이고 `evidence_accepted`는 자동 승인하지 않는다.
    Host final/idle만으로 Gate release, milestone close, 배포 또는 다음 업무 실행을 결정하지 않는다.
 10. 불확실한 기록을 reconcile한 뒤 종료한다. Baton stop과 App process stop은 다르다. 자동 kill/archive/
     takeover하지 않는다. Reservation release나 시험 DB 정리는 실제 실행 종료와 drain을 확인하고 별도

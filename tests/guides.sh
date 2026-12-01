@@ -14,8 +14,9 @@ test "$("$CLI" guide list)" = "$EXPECTED"
 "$CLI" guide show upgrade | cmp - "$ROOT/docs/upgrade-guide.md"
 "$CLI" guide show changelog | cmp - "$ROOT/CHANGELOG.md"
 "$CLI" guide show dispatch | cmp - "$ROOT/docs/dispatch.md"
-"$CLI" guide show upgrade | grep 'Unreleased Development: 0.7.0.dev5' >/dev/null
-"$CLI" guide show upgrade | grep 'Current Stable Release: 0.6.0' >/dev/null
+VERSION="$("$CLI" --version)"
+"$CLI" guide show upgrade | grep -F "## Current Stable Release: ${VERSION#baton }" >/dev/null
+"$CLI" guide show upgrade | grep -F '## Previous Stable Release: 0.6.0' >/dev/null
 "$CLI" guide show upgrade | grep 'Project AGENTS.md Review' >/dev/null
 "$CLI" guide show planner | grep 'READY_FOR_PLANNER_CLOSE' >/dev/null
 "$CLI" guide show planner | grep 'planned activities complete; user validation pending' >/dev/null

@@ -29,18 +29,22 @@ baton project info
 
 Review this guide, the bundled changelog entries newer than the project's previous version, and the version-matched bootstrap, worker, or planner guide before updating project instructions and explicitly resuming the applicable shifts. A shared pipx update never migrates every project automatically.
 
-## Unreleased Development: 0.7.0.dev5
+## Current Stable Release: 0.7.0
 
-Schema 20 adds default-off per-handoff/attempt dispatch scopes, durable receipts/events, and a nullable
-legacy notification link without modifying migration 1-19 or replacing workflow/identity data. Read
-`baton guide show dispatch`. Stop/drain with the old compatible executable before software replacement;
-the new executable cannot run ordinary workflow/stop commands against an unmigrated old schema.
+Baton 0.7.0 upgrades 0.6.0 project databases from schema 15 to 20. Run the safe upgrade sequence
+above with the previous compatible executable available. Migration rehearses role ownership
+and rejects conflicting live or routing identities. Review shared or multi-role identities before
+migration, and review pending legacy handoffs for explicit write declarations before reclaiming them.
+
+Schema 20 adds default-off per-handoff/attempt dispatch scopes, durable receipts and events, and
+a nullable link to legacy notifications. Read `baton guide show dispatch` for the caller's
+workflow and the supported uses of local Codex `queue` and optional `queue --resume`.
 Reconcile prepared/sending/unknown receipts before releasing either role's execution or moving/upgrading the DB.
 Preflight reports unresolved receipts without tokens and migration/apply refuses them. Unknown is never a resend instruction.
 Existing notify remains available for unowned attempts; dispatch-owned attempts must use dispatch record/status.
-Do not import development mock tables or treat approval references as App credentials. Actual host transport is not installed.
+The sender invokes the host transport and keeps the queue message ID as the acceptance reference.
 
-This source version includes schema v16 milestone foundations, schema v17 execution-boundary modes, schema v18 single-agent role boundaries, and schema v19 delegation safety contracts. It is not the installed stable release and should be validated in an isolated virtual environment or temporary pipx home before any shared executable is replaced.
+This release includes schema v16 milestone foundations, schema v17 execution-boundary modes, schema v18 single-agent role boundaries, and schema v19 delegation safety contracts.
 
 - `milestone create/list/show/status/close` manages one open project milestone and its audit history.
 - `register --milestone` links required handoffs. Historical and unlinked handoffs are not changed.
@@ -52,7 +56,7 @@ This source version includes schema v16 milestone foundations, schema v17 execut
 - `milestone create` defaults to `--mode milestone`. It has no project hard deadline but still requires finite operational shifts for linked work.
 - `milestone create --mode hybrid --duration <duration>` creates the milestone and its finite global deadline atomically. Ordinary close is blocked after that global deadline until an authorized explicit extension or restart.
 
-After upgrading an intentionally stopped test project, run:
+After upgrading a stopped project, run:
 
 ```bash
 baton migrate
@@ -64,12 +68,11 @@ baton milestone list
 
 Do not downgrade that migrated database to Baton 0.6.0 or a schema-v16 development executable. Add the milestone operating rules from the worker and planner guides to project `AGENTS.md` before enabling milestone-linked work. Require the authorized planner to choose time-only, milestone-only, or hybrid operation explicitly, close early when the planned scope is complete, stop the remaining shift, and report user validation or release approval separately.
 
-## Delegation Safety Migration (0.7.0.dev4 / Schema 19)
+## Delegation Safety Migration (Schema 19)
 
 Migration 19 adds `handoff_cr_body_grants` without changing migration 1-18, existing identities,
 write declarations, workflow history, or controls. Older executables cannot open schema 19;
-do not migrate a project that must still use them. The installed stable version is not replaced
-by these source changes.
+keep the old executable and a pre-upgrade backup if recovery requires the previous schema.
 
 - `cr request-revision` creates a body-only grant for that CR's author-role handoff. Inspect
   `handoff show` for `write_declaration: cr_body_only` and `cr_body_grant`. Edit only the indicated
@@ -102,7 +105,7 @@ authorize a new claim. No server, automatic dispatch, automatic reservation expi
 is introduced. A future automatic adapter must acquire a reservation and supply its token;
 manual no-reservation CLI operation remains compatible.
 
-## Current Stable Release: 0.6.0
+## Previous Stable Release: 0.6.0
 
 Baton 0.6.0 upgrades project databases from schema v14 to v15. Keep the project stopped, run the normal preflight before replacing the executable, and run `baton migrate` separately in every project before resuming agents. The additive migration preserves all workflow rows, backfills each existing non-null `handoff_jobs.outcome_cr_id` as the first ordered outcome link, and grants the newly introduced `notification.observe` permission only to `sm` and `planning`.
 
@@ -126,7 +129,7 @@ baton notify observe HO-... --notification 42 --role planning \
 
 Allowed observation results are `execution_failed`, `execution_cancelled`, and `recipient_unreachable`. Allowed reason classes are `policy_blocked`, `host_error`, `timeout`, `cancelled`, and `unknown`. Do not put raw host errors, prompts, or secrets in Baton; this command intentionally has no free-form detail option. One notification accepts at most one observation.
 
-## Stable Monitoring
+## 0.6.0 Stable Monitoring
 
 The stable release passed the complete automated suite, including isolated pipx lifecycle, schema v14-to-v15 migration, multi-project isolation, multi-CR blocker projections, and bounded notification observations. Continue monitoring representative projects for data loss, migration or compatibility failure, dependency-order inversion, duplicate claim, CR integrity failure, incorrect blocker resolution, conflicting observation records, or another state-safety defect. Apply future fixes through a patch release rather than moving the `v0.6.0` tag.
 
@@ -142,6 +145,7 @@ Baton does not edit a consuming project's `AGENTS.md`. The SM or project owner m
 - Do not create subagents, child tasks, parallel agent sessions, or delegated background agents while operating under Baton. Delegate only through registered Baton handoffs.
 - Treat host messages as hints. Inspect and claim the referenced Baton work before editing.
 - Record every attempted host message immediately. Use only one controlled stale recovery and fall back to `wait` or `watch` afterward.
+- For opt-in dispatch, follow `baton guide show dispatch` and reconcile uncertain results before moving execution or migrating. Use automatic CLI resume only for authorized targets that can reuse their own execution token.
 - Repeat `finish --outcome-cr` for every known blocker; only planning/SM may append a later blocker link under `handoff.evidence_correct`.
 - Only planning/SM records verified receiver-side failures with `notify observe`; use fixed classifications and never store raw host errors.
 - For milestones, treat `READY_FOR_PLANNER_CLOSE` as a planner review signal. Close when all registered planned activities are complete, stop the remaining shift, and keep user validation or release approval as a separate decision.
@@ -162,7 +166,7 @@ After each future Baton update:
 
 If the guide, executable, database schema, or project instructions disagree, keep the project stopped and ask the user or SM. Do not guess or silently rewrite workflow state.
 
-## Single Responsible Agent and Declared Write Boundaries (0.7.0.dev4)
+## Single Responsible Agent and Declared Write Boundaries
 
 A project role has exactly one responsible agent identity, and one agent identity belongs to one role. This supersedes the earlier multiple-agent-per-role and multi-role-agent policy. Roles remain task-scope and permission boundaries. For parallel independent work, define distinct roles with non-overlapping declared write paths and explicit handoffs; serialize shared integration ownership. Workstreams may label domains handled by the same responsible agent, but cannot select additional agents within its role.
 

@@ -1,18 +1,19 @@
 # Changelog
 
-## Unreleased
+## v0.7.0
 
-- 0.7.0.dev5/schema 20 adds default-off per-attempt host-assisted dispatch scopes, durable receipts/events, and configure/prepare/begin/record/status commands. Baton never sends messages or grants host authorization.
+- Schema 20 adds default-off per-attempt host-assisted dispatch scopes, durable receipts/events, and `dispatch configure/prepare/begin/record/status` commands.
+- Documented verified local App-to-CLI dispatch through Codex's input queue, including optional `queue --resume` when the recipient can reuse its execution token. Each session can choose bounded polling or wait for a reliable host message.
 - Atomically consume prepared state before a host call; uncertain results/crashes never trigger automatic resend. Preserve late host facts and report state without approving evidence.
 - Link accepted receipts to legacy notifications transactionally; fence ordinary notify record/retry against dispatch-owned attempts and new prepare after legacy success.
 - Reconcile unresolved receipts before execution release/endpoint or boundary changes, upgrade preflight, and migration/apply. Migration preserves data and refuses incompatible table collisions without replacement.
 
-- 0.7.0.dev4/schema 19 adds CR-ID-scoped body grants for revision handoffs without granting general control-directory writes or modifying earlier migrations.
+- Schema 19 adds CR-ID-scoped body grants for revision handoffs. These grants cover the linked CR body only.
 - Added authorized, audited `handoff declare-writes` for pending legacy contracts; missing declarations block new claims, while explicit empty declarations remain read-only and existing claims can report.
 - Fixed reviewer identity fallback on every reviewer-action call and added identity checks to author submit/resubmit. New review claims respect stop/deadline; late claimed decisions and release remain allowed.
 - Prevented endpoint termination during active execution reservations. Upgrade preflight now rehearses migration in memory, reports reservations without tokens, and refuses readiness on conflicts; migration apply rejects active reservations.
 
-- 0.7.0.dev3/schema 18 supersedes multiple agents per role with one responsible agent per project role and one role per agent; conflicting legacy live/routing identities fail migration without deletion or merging.
+- Schema 18 requires one responsible agent per project role and one role per agent. Migration preserves existing data and rejects conflicting legacy live or routing identities.
 - Added `role boundary-set/list`, non-overlapping declared write prefixes, and repeatable `--write-path` on `register` and `cr create-handoff`; claim rechecks the declared boundary. Historical write grants remain empty.
 - Added cooperative `agent execution-acquire/release/list` with one non-expiring slot per role, matching tokens on execution transitions, retained generations, and operator-confirmed release after drain. This does not start/stop CLI processes or sandbox filesystem writes.
 

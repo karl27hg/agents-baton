@@ -1,10 +1,10 @@
 # Baton 한국어 안내
 
-미배포 개발 버전 `0.7.0.dev5`는 schema 20의 host-assisted dispatch receipt를 추가합니다.
-자동 메시지 전송이 아니라 attempt별 opt-in·준비·단일 begin·결과 기록 기능이며, 불명확한 결과는
-자동 재전송하지 않습니다. Sender/receiver 점유와 별도 인간 전송 승인이 필요합니다.
-[Dispatch 가이드](docs/dispatch.md), `baton help dispatch`, `baton guide show dispatch`를 참고하세요.
-명시적으로 업그레이드·migration하기 전에는 기존 설치본에 영향을 주지 않습니다.
+`v0.7.0`은 마일스톤, 역할별 담당자와 쓰기 범위 선언, schema 20의 선택형 dispatch receipt를
+추가합니다. 지원되는 로컬 Codex 세션은 `codex queue`를 사용할 수 있고, 자동 재개도 선택할
+수 있습니다. `v0.6.0`에서 업그레이드하려면 역할 공유·겸임 여부를 먼저 확인하고 각 프로젝트
+DB를 schema 15에서 20으로 마이그레이션하세요.
+[Dispatch 가이드](docs/dispatch.md) · [업그레이드 가이드](docs/upgrade-guide.md#current-stable-release-070)
 
 [English (primary)](README.md) | 한국어 안내
 
@@ -12,7 +12,7 @@
 
 ## 개요
 
-Baton은 같은 저장소에서 작업하는 Codex app의 role agent들이 다음 작업을 SQLite로 조율할 수 있게 하는 CLI입니다.
+Baton은 같은 저장소에서 작업하는 Codex App과 CLI의 role agent들이 다음 작업을 SQLite로 조율할 수 있게 하는 CLI입니다.
 
 - role 간 handoff 등록, 대기, claim, 완료 및 취소
 - handoff 및 named Gate 의존성 관리
@@ -368,9 +368,9 @@ host-accepted 이후 수신 측 terminal 실패가 외부에서 확인되면 `no
 
 `notify list`는 최신 운영 기록이 host 출력 제한보다 먼저 보이도록 무제한 newest-first를 기본으로 사용합니다. 출력량은 `--limit 20`처럼 제한하고, 시간순 전체 감사에는 `--order oldest`를 명시합니다. `--after-id`와 `--before-id`는 배타적 ID 경계이며 `--recovery-only`, `--job`, `--status`, `--format json`과 조합할 수 있습니다. 이전 페이지는 `--before-id <직전 페이지의 가장 작은 ID> --limit <개수>`로 조회합니다.
 
-메시지로 다시 깨울 수 있는 Codex planner는 active handoff와 claimed review가 없고, 모든 복귀 지점이 명시적 planning handoff이며, 각 producer가 active planner session에 알릴 수 있을 때 CLI waiter 없이 `addressable idle` 상태로 현재 turn을 끝낼 수 있습니다. 이는 Baton 상태가 아닙니다. CR 알림 경로가 없거나 미지정 planning 작업, stale endpoint, 전송 실패, 비 Codex host가 있으면 `watch`를 유지합니다.
+각 에이전트는 프로젝트 정책 안에서 자기 세션의 대기 방식을 고릅니다. 메시지 알림이 활성화되어 있고 준비됐거나 claim한 업무가 없으며, 받을 모든 업무가 등록된 세션을 메시지로 깨울 수 있다면 현재 턴을 끝내고 메시지를 기다릴 수 있습니다. CR 등 알림 없이 들어올 수 있는 업무가 있거나 전달이 불안정하면 `wait`, `cr wait-review`, `watch` 중 담당 큐에 맞는 명령으로 대기합니다. 자세한 조건은 [에이전트 대기 규칙](docs/agent-prompt.md#waiting-rules)을 참조하세요.
 
-`next`는 한 번만 확인하는 비대기 명령입니다. 작업이 없다는 이유로 agent가 종료되면 안 되며, shift가 활성 상태인 동안 제한된 `wait`를 반복해야 합니다.
+`next`는 handoff 큐를 한 번 확인하고 종료합니다. 메시지로 깨어난 에이전트는 shift와 해당 handoff 또는 CR을 확인한 뒤 claim합니다. 실행 중인 대기 명령 때문에 메시지가 큐에 남을 수 있으므로, 제어권을 빨리 되찾아야 한다면 다음 대기 호출의 `--timeout`을 줄입니다.
 `next --explain`은 resolved agent, 요청 role, active session role, workstream 제외와 현재 ownership을 표시합니다. role 불일치는 명시적 겸임 운용을 위해 경고만 하며 자동 차단하지 않습니다. `next` 출력만으로 작업을 시작하지 말고 claim 전에 `handoff show`로 objective, source reference, dependency, Gate, exit criteria를 모두 확인해야 합니다. `handoff list`는 role과 status별 queue를 읽기 전용으로 조회합니다.
 
 ### 선택적 Git workspace 연동
@@ -472,12 +472,12 @@ bin/baton cr link-handoff CR-YYYY-MM-DD-001 HO-YYYY-MM-DD-001 \
 - 고정 interval override: `--interval N`, 최소 1초
 - 정상적인 최대 반응 지연: 현재 interval 정도
 - 종료 코드 `0`: 작업 발견
-- 종료 코드 `2`: timeout, shift가 활성 상태이면 다시 대기
+- 종료 코드 `2`: timeout, shift와 대기 방식을 다시 확인
 - 종료 코드 `3`: stop 상태, resume 전까지 재시도하지 않음
 
 `--interval`을 생략하는 것은 `--interval auto`를 명시하는 것과 동일합니다.
 
-종료 코드 `2`는 shift가 활성 상태인 동안 내부 bounded-loop 경계일 뿐 사용자에게 보고할 진행 상태가 아닙니다. Agent는 상태 변화가 없으면 timeout이나 대기 메시지를 반복하지 않고 즉시 다시 대기합니다. 작업 발견, claim/finish, stop 또는 shift 만료, 개입이 필요한 오류, 사용자의 상태 요청이 있을 때만 한 번 보고합니다.
+종료 코드 `2`를 받거나 업무를 보고한 뒤에는 shift를 확인하고 대기 방식을 다시 판단합니다. Baton 폴링을 계속하는 경우에는 활성 shift 동안 제한 시간 있는 대기를 조용히 반복합니다. 작업 발견, claim/finish, stop 또는 shift 만료, 개입이 필요한 오류, 사용자의 상태 요청이 있을 때 한 번 보고합니다.
 
 ```bash
 bin/baton wait --role frontend --timeout 900

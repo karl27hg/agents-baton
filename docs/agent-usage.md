@@ -31,7 +31,7 @@ bin/baton --db /tmp/baton.sqlite3 shift status --role frontend
 bin/baton --db /tmp/baton.sqlite3 wait --role frontend --timeout 900
 ```
 
-The final `wait` starts the next work cycle. A timeout is not completion; repeat bounded waits while the shift remains active.
+This example uses Baton polling. The final `wait` starts the next polling cycle. Each session can also [wait for a host message](#wait-usage) when its work has a reliable notification path.
 `--explain` reports why ready work is or is not eligible for the supplied agent identity. A registered-session mismatch is diagnostic; a different responsible identity is rejected. One identity cannot be responsible for multiple project roles.
 
 ## Optional Git Workspace Checks
@@ -474,7 +474,7 @@ baton milestone status MS-YYYY-MM-DD-001
 baton milestone close MS-YYYY-MM-DD-001 --check
 ```
 
-An empty queue is not completion. During an active shift, agents keep their normal bounded wait policy and do not invent additional tests or cleanup. All linked handoffs are required; cancellation, unfinished lifecycle state, unresolved failure review, pending Gate, non-implemented implementation CR, or unresolved blocking outcome prevents closure. `READY_FOR_PLANNER_CLOSE` means those mechanical blockers are clear; it tells the authorized planner LLM to compare the registered plan with the evidence and decide whether every planned activity is complete.
+An empty queue is not completion. During an active shift, agents follow their current waiting mode without inventing additional tests or cleanup. All linked handoffs are required; cancellation, unfinished lifecycle state, unresolved failure review, pending Gate, non-implemented implementation CR, or unresolved blocking outcome prevents closure. `READY_FOR_PLANNER_CLOSE` means those mechanical blockers are clear; it tells the authorized planner LLM to compare the registered plan with the evidence and decide whether every planned activity is complete.
 
 ```bash
 baton milestone close MS-YYYY-MM-DD-001 \
@@ -487,7 +487,12 @@ Closure requires `milestone.close` and stops `all` atomically. Schema v16 grants
 
 ## Wait Usage
 
-Use bounded waits by default:
+Each agent chooses a waiting mode for its own session within project policy. Two sessions in the same project can use different modes. Check `shift status --role <role>` before waiting or claiming after a notification.
+
+- **Host messages.** Use this when peer notification is enabled and each expected handoff or CR can reliably wake the current registered session. Inspect ready work and any assigned reviews before ending the turn. Process ready work and resolve any active claim first. Leave the session available for a new message. When it arrives, inspect the referenced Baton record and claim eligible work under your own identity.
+- **Baton polling.** Use this for queues that can receive work without a notification, including directly submitted CRs without an alert path, and when host delivery is unavailable or unreliable. Choose `wait` for handoffs, `cr wait-review` for CRs, or `watch` for both.
+
+Bounded polling examples:
 
 ```bash
 bin/baton --db /tmp/baton.sqlite3 wait --role frontend --timeout 900
@@ -497,13 +502,13 @@ bin/baton --db /tmp/baton.sqlite3 watch --role planning --timeout 900 --explain
 
 Use `watch` for planner/SM roles that receive both kinds of work. It checks assigned CR reviews first and then ready handoffs; a role without `cr.review` uses it as a handoff-only wait.
 
-`next` checks the queue once and exits immediately; it does not wait. If no ready handoff exists, run `wait`. `finish` immediately promotes eligible direct successors to `open`; `wait`, `watch`, and `promote-ready` retain reconciliation for previously written or externally restored state.
+`next` checks the handoff queue once and exits. `finish` immediately promotes eligible direct successors to `open`; `wait`, `watch`, and `promote-ready` retain reconciliation for previously written or externally restored state.
 
 No-op polling is silent. CLI output is produced for a ready job, an actual promotion or cancellation, timeout, or stop result. A worker must not relay an ordinary timeout as a user-facing update while its shift remains active.
 
-Avoid `--timeout 0` unless the user explicitly asks for a forever-wait experiment. For normal polling operation, repeat bounded waits while the role shift is active. Exit code `2` is only an internal loop boundary: check the shift and enter another bounded wait without reporting when the state is unchanged. Report once for ready work, claim/finish transitions, stop or shift expiry, errors requiring intervention, or an explicit status request. After finishing a claimed job, re-enter the same wait loop while the shift remains active unless a successful opt-in notification has transferred the only successor wake-up responsibility; CR monitoring, unassigned work, and failures still require polling.
+Avoid `--timeout 0` unless the user explicitly asks for a forever-wait experiment. After exit `2` or a work report, check the shift and reassess the waiting mode. While polling still applies, repeat bounded waits silently. Report once for ready work, claim/finish transitions, stop or shift expiry, errors requiring intervention, or an explicit status request.
 
-A planner/SM may remain addressable without holding a Baton waiter lease only when it owns no active handoff or CR review, has an active registered Codex session, has an explicit planning return handoff, and every producer that can release that handoff can use peer notification. The task must re-read Baton state when a host message arrives. Continue `watch` polling when any condition is missing, when CR work may arrive, or when delivery is stale or failed.
+A message may remain queued while a foreground wait occupies the current turn. If the host allows interrupting the agent's own waiter, end that call through the host's tool controls and handle the message. Otherwise reassess as soon as the call returns. Choose a shorter `--timeout` on the next call when you need to regain control sooner. Use `baton stop` for role or project workflow control and keep the existing shift when switching between waiting modes.
 
 If a required upstream handoff or Gate is cancelled, Baton recursively cancels blocked dependent handoffs in that dependency branch. Independent queue branches remain available. Cancelled handoffs do not become ready and must not be reopened by agents.
 

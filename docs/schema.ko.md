@@ -959,7 +959,7 @@ gate_events가 모든 소유권 및 lifecycle 결정을 기록
 - `handoff_write_paths`: job_id PRIMARY KEY/FK, write_paths JSON text. No historical write grant is inferred. Schema 19 distinguishes missing declarations from explicit empty read-only declarations.
 - Migration rejects conflicting live/routing identities transactionally and preserves all historical workflow/session rows. No automatic merge/deletion. Same DB authority is required for concurrency guarantees.
 
-## Schema 20: durable_dispatch_receipts (0.7.0.dev5)
+## Schema 20: durable_dispatch_receipts (0.7.0)
 
 - `dispatch_scopes`: 기본 off인 job/attempt별 opt-in. Sender/receiver identity, local endpoint/session, generation과 감사 reference를 기록한다. PK는 (job_id, attempt)다.
 - `dispatch_receipts`: UUID PK와 unique(job_id, attempt). Prepared/sending/host_accepted/rejected/unknown 상태, 비밀이 아닌 reference/reason, notification_id와 timestamp를 기록한다.

@@ -1,16 +1,17 @@
 # Baton
 
-Unreleased development `0.7.0.dev5` adds schema-20 host-assisted dispatch receipts. This is local
-bookkeeping, not automatic messaging: opt in per attempt, prepare/begin once, record host facts,
-and reconcile uncertain results without automatic resend. Sender/receiver reservations and separate
-human host authorization are required. See [dispatch guide](docs/dispatch.md), `baton help dispatch`,
-and `baton guide show dispatch`. Existing installations are unchanged until explicitly upgraded/migrated.
+`v0.7.0` adds milestones, role ownership and write declarations, and optional schema-20
+dispatch receipts for host-assisted messaging. Supported local Codex sessions can use
+`codex queue`, with session resume available by explicit opt-in. See the
+[dispatch guide](docs/dispatch.md) and [upgrade guide](docs/upgrade-guide.md#current-stable-release-070).
+Before upgrading a `v0.6.0` project, check for shared or multi-role agent identities and plan the
+project-local migration from schema 15 to 20.
 
 English (primary) | [한국어 안내](README.ko.md)
 
 English documentation is the canonical source for behavior and command semantics. The Korean guide provides an overview and navigation to the canonical documents; when the two differ, follow the English document and the installed CLI help.
 
-Baton is a SQLite-backed CLI for coordinating role handoffs, CR review, bounded waits, finite shifts, and optional milestone closure between Codex app agents working in the same repository.
+Baton is a SQLite-backed CLI for coordinating role handoffs, CR review, bounded waits, finite shifts, and optional milestone closure between Codex App and CLI agents working in the same repository.
 
 It is designed for use in the Codex app, where multiple role-oriented agents may need a shared local workflow state while working in the same repository.
 
@@ -598,7 +599,7 @@ bin/baton notify status HO-READY --stale-after 15m
 
 `notify list` defaults to unlimited newest-first output so the latest operational records appear before any host output cutoff. Use a positive `--limit` to bound output, explicit `--order oldest` for chronological history, exclusive `--after-id` or `--before-id` cursors for stable ranges, and `--recovery-only` for controlled recovery deliveries. These options compose with `--job`, `--status`, and JSON output. To page backward, combine `--before-id <oldest-id-from-previous-page> --limit <count>`.
 
-`notify status` preserves `notification_state` for compatibility and adds factual context for unrecorded deliveries, the latest delivery attempt, and recovery count. It derives whether the current handoff attempt is unnotified, host-accepted but unclaimed, stale, claimed by the recipient, or claimed by another agent. It does not resend messages automatically. Host acceptance means the sender does not need to wait solely to wake that successor when the push-first conditions are met. Polling remains required for CR monitoring, unassigned role work, unavailable endpoints, delivery failures, and non-Codex hosts.
+`notify status` preserves `notification_state` for compatibility and adds factual context for unrecorded deliveries, the latest delivery attempt, and recovery count. It derives whether the current handoff attempt is unnotified, host-accepted but unclaimed, stale, claimed by the recipient, or claimed by another agent. It does not resend messages automatically. Each session chooses its own [waiting mode](#wait) based on how its incoming work will arrive.
 
 When a planning or SM agent verifies that a host-accepted message later ended in a receiver-side terminal failure, it may append one bounded observation:
 
@@ -668,7 +669,7 @@ See [Optional Git Workspace Integration](docs/git-integration.md) for policy sem
 
 Before registering concurrent handoffs, the planning agent must follow `docs/planner-prompt.md`. Work is parallel only when inputs, write sets, contracts, shared state, and accepted completion order are independent. Otherwise, register the upstream work first and use `--depends-on`, or use a named Gate when the predecessor is not known yet. Baton enforces declared edges and atomic claims but cannot infer missing dependencies or source-level conflicts.
 
-When the planner must reconcile worker results later, it registers a final planning-role handoff that depends on every required worker job. This returns work to the planning role, the same responsible agent identity, possibly in a new runtime session, so the follow-up contract must contain all required context. Use a Gate when the predecessor set is still changing, and return to `watch` after registration instead of ending the planner shift.
+When the planner must reconcile worker results later, it registers a final planning-role handoff that depends on every required worker job. This returns work to the planning role, the same responsible agent identity, possibly in a new runtime session, so the follow-up contract must contain all required context. Use a Gate when the predecessor set is still changing. After registration, keep the shift active and follow the planner's [waiting rules](#wait).
 
 Register a ready handoff:
 
@@ -1256,20 +1257,19 @@ The summary includes handoff lifecycle, structured completion outcome, cumulativ
 ## Wait
 
 `wait` repeatedly promotes ready work and checks the target role queue.
-`next` is a single non-blocking queue check; it is not a wait command. Agents must not stop working merely because `next` reports no ready jobs.
-No-op polling is silent. `wait` prints only a ready job, an actual promotion/cancellation, timeout, or stop result. An ordinary timeout is a local bounded-loop result; while the shift remains active, the agent must re-enter wait without relaying the timeout or repeating an unchanged waiting status to the user.
+`next` is a single non-blocking handoff queue check. Each agent chooses whether to poll or await a host message within project policy. No-op polling is silent. While polling applies and the shift is active, repeat bounded waits without relaying ordinary timeouts to the user.
 
 ```bash
 bin/baton wait --role frontend --timeout 900
 ```
 
-A planner or SM that receives both review and handoff work uses the combined watcher. It returns an assigned submitted CR before a ready handoff:
+A planner or SM polling both review and handoff work uses the combined watcher. It returns an assigned submitted CR before a ready handoff:
 
 ```bash
 bin/baton watch --role planning --timeout 900
 ```
 
-Polling circulation exists only while the agent keeps its current host turn active and re-enters bounded `watch` calls. A reachable Codex planner may instead become addressable idle with no CLI waiter when it owns no active work or review, every expected return path is an explicit planning handoff, and every producer can notify its active session. On a message, it must re-read and claim Baton state. Keep `watch` for CR review without a notification path, unassigned role work, stale or failed delivery, and non-Codex hosts.
+An agent can end its current turn and stay reachable for messages when peer notification is enabled, it has checked that no work is ready or claimed, and all expected work can reliably wake its registered session. On receipt, check the shift and read the referenced Baton record before claiming. Poll for work without a reliable notification path, including CR reviews whose submissions may go unannounced. A host message may stay queued during a foreground wait. A shorter `--timeout` gives the agent a chance to reassess sooner. See [agent waiting rules](docs/agent-prompt.md#waiting-rules).
 
 Omitting `--interval` is equivalent to selecting automatic mode explicitly:
 
@@ -1289,19 +1289,19 @@ Exit behavior:
 - `2`: timeout
 - `3`: stopped by control flag
 
-Required agent loop:
+Polling loop:
 
 1. Inspect the applicable shift controls. Start the default role shift only when no deadline or stopped/expired scope exists.
 2. Run a bounded `wait`.
 3. On exit `0`, run `next`, claim the returned job, complete it, and report it with `finish`.
-4. On exit `2`, check the shift and immediately start another bounded wait without reporting while the shift remains active.
+4. On exit `2`, check the shift and reassess the waiting mode. Repeat silently while polling applies.
 5. On exit `3`, stop waiting until the role is resumed.
 6. If the work cannot satisfy its exit criteria, use `fail`; never report unsuccessful work with `finish`.
-7. After `finish` or failure reporting, return to step 2 while the shift remains active.
+7. After `finish` or failure reporting, check the shift and choose the waiting mode for the next cycle.
 
 A blocked handoff is not returned by `next`. An open milestone handoff is also omitted when the target role has no active finite global or role shift. `finish` immediately promotes eligible direct successors, and Gate release does the same for its eligible dependents. A newly registered handoff starts as `open` when all declared predecessors are already finished. `wait`, `watch`, and `promote-ready` retain reconciliation for older or externally restored state. A failed upstream keeps descendants blocked until its approved retry finishes. If a required upstream handoff or Gate is cancelled, Baton recursively marks that blocked dependency branch as `cancelled`; unrelated branches remain active.
 
-`--timeout 0` means wait forever, but that should be used only in explicit experiments. Normal workers must repeat bounded waits until their shift expires or a stop control is set.
+`--timeout 0` means wait forever. Reserve it for explicit experiments. In normal polling mode, use bounded calls while the shift is active.
 
 `cr wait-review` uses the same stop/resume controls and exit codes, but checks submitted CRs assigned to the reviewer role instead of handoff jobs. `watch` uses the same contract and checks both queues, prioritizing assigned CR review. Roles without `cr.review` permission use it as a handoff-only wait.
 

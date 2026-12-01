@@ -30,17 +30,17 @@ Examples use the pipx-installed `baton` command from `PATH`. From a Baton source
 
 ## Planner And SM Operating Loop
 
-Before waiting, inspect the applicable shift. Start the default `4h` role shift only when no active, stopped, or expired role/global scope exists. A planner or SM that both reviews CRs and receives handoffs uses the combined watcher:
+Before waiting, inspect the applicable shift. Start the default `4h` role shift only when no active, stopped, or expired role/global scope exists. Use the worker guide's waiting rules (`baton guide show worker`) to choose how this session receives work. If any assigned CR review or planning handoff can arrive without a reliable notification, poll both queues with:
 
 ```bash
 baton watch --role planning --timeout 900
 ```
 
-`watch` checks submitted CRs assigned to the role first, then ready handoffs. Use `cr list --status submitted --reviewer-role <role>` for an explicit queue audit. Exit `2` is only a bounded-loop timeout: check `shift status` and re-enter `watch` silently while the shift remains active. Use `watch --explain` when a timeout needs identity, workstream, or ownership diagnosis. After each CR decision or completed handoff, return to `watch` unless the push-first conditions below are satisfied. Exit `3`, shift expiry, an unrecoverable error, or explicit user direction ends the loop.
+`watch` checks submitted CRs assigned to the role first, then ready handoffs. Use `cr list --status submitted --reviewer-role <role>` for an explicit queue audit. After exit `2` or a work report, check the shift and reassess how new work will reach you. Continue bounded `watch` silently while polling still applies. Use `watch --explain` for identity, workstream, or ownership diagnosis. Exit `3`, shift expiry, an unrecoverable error, or explicit user direction ends the loop.
 
-In polling mode, do not send a final response merely because the current planning action completed while the shift remains active; continuous circulation requires repeated bounded `watch` calls. In explicitly enabled Codex peer-notification mode, a planner may instead become addressable idle and end its current host turn when it owns no active handoff or claimed review, every expected return path is an explicit planning handoff, and every producer can notify the planner's active session. Addressable idle is not a Baton workflow status and has no waiter lease. On the next host message, re-read Baton with `watch`, `next`, or the referenced `handoff show` before claiming anything.
+In message-driven mode, inspect ready handoffs and assigned CRs before ending the turn. Process eligible work first. When no work is ready or claimed and all expected work has a verified wake-up path to this session, leave it available for the next host message without holding a waiter lease. On receipt, check the shift and inspect the referenced handoff or CR before claiming. Start a new bounded `watch` only if polling applies again.
 
-Retain `watch` for CR monitoring that has no notification path, unassigned planning-role work, stale or unavailable endpoints, failed delivery, and non-Codex hosts. A `sent` audit value means only host acceptance; inspect `notify status <job>` when claim acknowledgement is delayed. Never assume that host acceptance means the planner observed or claimed the handoff.
+Retain `watch` for CR monitoring without a notification path, unannounced planning-role work, stale or unavailable endpoints, and failed delivery. Use `notify status <job>` when claim acknowledgement is delayed. A `sent` audit value records host acceptance alone.
 
 ## Milestone Closure
 
@@ -267,7 +267,7 @@ Migration 18 preserves unambiguous live identities and adds boundaries with empt
 
 Schema 19 adds CR-body-only revision grants and distinguishes legacy undeclared handoffs from explicit read-only work. New CR review claims respect global/role stop and shift expiry; already-claimed decisions and release remain possible afterward. Reviewer and author submit/resubmit commands honor explicit identity, environment/file identity, then bound-owner fallback. Endpoint termination is blocked during an active execution reservation. Upgrade preflight rehearses migrations in memory and reports reservations and conflicts without leaking tokens. Read the [upgrade guide](upgrade-guide.md) before migrating or revising project `AGENTS.md`. Schema 20 adds optional dispatch bookkeeping, not automatic host messaging. Actual delegation, parent/child management, and a server/gateway remain development plans.
 
-## Host-assisted Receipts (0.7.0.dev5)
+## Host-assisted Receipts (Schema 20)
 
 Read `baton guide show dispatch` before opting in. A sender needs handoff.register and a matching reservation
 token; the recipient needs its own reservation. Configure one ready handoff/attempt, prepare, then begin once

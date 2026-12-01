@@ -992,7 +992,7 @@ gate_events records every ownership and lifecycle decision
 - `handoff_write_paths`: job_id PRIMARY KEY/FK, write_paths JSON text. No historical write grant is inferred. Schema 19 distinguishes missing declarations from explicit empty read-only declarations.
 - Migration rejects conflicting live/routing identities transactionally and preserves all historical workflow/session rows. No automatic merge/deletion. Same DB authority is required for concurrency guarantees.
 
-## Schema 20: durable_dispatch_receipts (0.7.0.dev5)
+## Schema 20: durable_dispatch_receipts (0.7.0)
 
 - `dispatch_scopes`: explicit default-off job/attempt scope, sender/recipient identity, local endpoint/session and generation, approval reference and enabled flag. Primary key: (job_id, attempt).
 - `dispatch_receipts`: UUID primary key, unique (job_id, attempt), captured sender/recipient/session/generation, prepared/sending/host_accepted/rejected/unknown state, non-secret references/reason, nullable notification_id and timestamps.

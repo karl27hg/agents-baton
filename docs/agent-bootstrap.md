@@ -129,11 +129,11 @@ baton-report summary
 
 Normal workflow commands do not migrate schemas automatically. A `database migration required` error is an operator action: keep workers stopped, run `baton migrate`, verify with `baton migrate --check`, and then resume the intended scopes.
 
-### Schema v17 Development Upgrade Notice
+### Baton 0.7.0 Upgrade Notice
 
-Baton `0.7.0.dev5` uses schema v20. Schema v20 adds opt-in durable dispatch bookkeeping; read `baton guide show dispatch`. Schema v18 adds single-agent role boundaries and cooperative execution reservations; conflicting live/routing identities are rejected without merging. Schema v16 added optional milestone records, required milestone-handoff links, milestone audit events, and `milestone.create`/`milestone.close`. Schema v17 adds `milestone` and `hybrid` execution modes. Migration preserves custom role grants, every existing workflow row, and existing shift controls; schema-v16 milestones become conservative `milestone` mode.
+Baton `0.7.0` uses schema v20. Schema v20 adds opt-in durable dispatch bookkeeping. Read `baton guide show dispatch`. Schema v18 adds single-agent role boundaries and cooperative execution reservations. Migration preserves existing workflow rows, custom role grants, and shift controls. It rejects conflicting live and routing identities for operator review with the previous compatible executable. Schema v16 added milestones and their role permissions. Schema v17 adds milestone and hybrid execution modes and maps schema-v16 milestones to milestone mode.
 
-Before replacing an executable used by active projects, complete `upgrade preflight` with the old compatible version. After installing this development build in an isolated environment, migrate each test project separately:
+Before replacing an executable used by active projects, follow `baton guide show upgrade` and complete `upgrade preflight` with the old compatible version and the candidate's read-only rehearsal. After replacing the executable, migrate each stopped project separately:
 
 ```bash
 baton guide show upgrade
@@ -144,9 +144,9 @@ baton role permission-list planning
 baton role permission-list sm
 ```
 
-Review project `AGENTS.md` before resuming. Record whether execution is time-only, milestone-only, or hybrid. Milestone-linked work always requires a finite operational shift. Hybrid creation uses `milestone create --mode hybrid --duration <duration>` and requires an active global deadline for claims and closure. Require explicit `register --milestone` links, read-only `milestone close --check`, and authorized closure with `--end-shift all`. State that `READY_FOR_PLANNER_CLOSE` asks the planner LLM to judge whether the registered planned activities are complete, and that this operational closure does not replace user validation or release approval. Existing projects that do not use milestones retain unlinked handoff behavior. Do not run this development migration against a project that must still be opened by Baton 0.6.0 or the schema-v16 development build; older Baton correctly rejects schema v19 as newer.
+Review project `AGENTS.md` before resuming. Record whether execution is time-only, milestone-only, or hybrid. Milestone-linked work always requires a finite operational shift. Hybrid creation uses `milestone create --mode hybrid --duration <duration>` and requires an active global deadline for claims and closure. Require explicit `register --milestone` links, read-only `milestone close --check`, and authorized closure with `--end-shift all`. State that `READY_FOR_PLANNER_CLOSE` asks the planner LLM to judge whether the registered planned activities are complete, and that this operational closure does not replace user validation or release approval. Existing projects that do not use milestones retain unlinked handoff behavior. Use Baton 0.7.0 with a schema 20 database. Keep a pre-upgrade backup for recovery with an older executable.
 
-### Schema v15 Stable Upgrade Notice
+### Schema v15 Upgrade History (Baton 0.6.0)
 
 Installing a shared pipx executable does not modify any project database. Baton `v0.6.0` uses schema v15. Each existing project owns its own database and must be checked separately from that project's root. RC8 or RC9 schema v14 projects require migration 15 before workflow commands resume. The additive migration preserves notification and workflow rows, converts each existing non-null `outcome_cr_id` into the first ordered outcome link, and adds bounded notification observations. It does not infer additional CR links or receiver-side execution results.
 
@@ -193,9 +193,11 @@ baton guide show planner
 - `worker`: wait, claim, finish/fail, CR review, shift, and reporting behavior.
 - `planner`: parallel safety, reconciliation handoffs, combined `watch`, Gate planning, failure decisions, and approved-design replacement.
 
-Before a worker's first wait, require it to inspect `shift status --role <role>`. A worker may create the default `4h` role shift only when no applicable deadline or stopped/expired scope exists. Existing active deadlines are preserved, and expired or stopped role/global scopes require explicit user or SM authorization before restart, extension, or resume.
+Before a worker starts polling or waits for a host message, require it to inspect `shift status --role <role>`. A worker may create the default `4h` role shift only when no applicable deadline or stopped/expired scope exists. Existing active deadlines are preserved, and expired or stopped role/global scopes require explicit user or SM authorization before restart, extension, or resume.
 
-Require planner/SM roles that receive both CR reviews and handoffs to use `watch` rather than alternating long independent waits unless push-first conditions are satisfied. A reachable Codex planner may end its current turn without a CLI waiter when it owns no active handoff or review, every expected return path is an explicit planning handoff, and every producer can notify its active session. This is addressable idle, not a Baton workflow state. CR monitoring, unassigned role work, non-Codex hosts, stale endpoints, and notification failures retain the polling fallback. Require every active claimant to inspect its handoff before commit, integration, and completion. On `cancel_requested`, the claimant pauses and inspects the reason; it resumes only after an authorized `cancel-withdraw` restores `in_progress`, or uses `cancel-ack` after cancellation is confirmed. It must not report `finish` or `fail` while cancellation is requested.
+Use the worker guide's waiting rules for each session. A worker, planner, or SM can leave its host session available for messages when peer notification is enabled, no work is ready or claimed, and all expected handoffs and reviews have a reachable wake-up path. For work that can arrive without notification, use bounded polling. Planner/SM roles polling both CR reviews and handoffs use `watch`. Recheck the shift and waiting mode after a report or timeout.
+
+Require every active claimant to inspect its handoff before commit, integration, and completion. On `cancel_requested`, the claimant pauses and inspects the reason. It resumes only after an authorized `cancel-withdraw` restores `in_progress`, or uses `cancel-ack` after cancellation is confirmed. It must not report `finish` or `fail` while cancellation is requested.
 
 Project `AGENTS.md` should require these guides and define the assigned role. If a command, version, path, migration plan, or authority decision is unclear, stop and ask the user or SM instead of guessing.
 
@@ -242,11 +244,11 @@ Restart/resume/device movement preserves `agent_id`, changes runtime process/dev
 
 Migration 18 preserves unambiguous live identities and adds boundaries with empty write grants. Multiple identities in one role, or one identity in multiple roles, across active endpoints, workstream registrations, active handoffs or submitted review claims cause migration to fail transactionally with a conflict report. Nothing is deleted or merged. Keep the previous compatible Baton to drain/review conflicting project data; no automatic repair or direct DB editing is prescribed.
 
-## Delegation Safety (0.7.0.dev4)
+## Delegation Safety (Schema 19)
 
 Schema 19 adds CR-body-only revision grants and distinguishes legacy undeclared handoffs from explicit read-only work. New CR review claims respect global/role stop and shift expiry; already-claimed decisions and release remain possible afterward. Reviewer and author submit/resubmit commands honor explicit identity, environment/file identity, then bound-owner fallback. Endpoint termination is blocked during an active execution reservation. Upgrade preflight rehearses migrations in memory and reports reservations and conflicts without leaking tokens. Read the [upgrade guide](upgrade-guide.md) before migrating or revising project `AGENTS.md`. Schema 20 adds optional dispatch bookkeeping, not automatic host messaging. Actual delegation, parent/child management, and a server/gateway remain development plans.
 
-## Host-assisted Receipts (0.7.0.dev5)
+## Host-assisted Receipts (Schema 20)
 
 Read `baton guide show dispatch` before opting in. A sender needs handoff.register and a matching reservation
 token; the recipient needs its own reservation. Configure one ready handoff/attempt, prepare, then begin once
