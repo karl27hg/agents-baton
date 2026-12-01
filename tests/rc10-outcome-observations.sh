@@ -112,7 +112,7 @@ PY
   --role planning --agent-id planner-main \
   --thread-id planner-thread --model planner-model >/dev/null
 "$CLI" --db "$DB" agent session-set \
-  --role backend --agent-id backend-notified \
+  --role backend --agent-id backend-main \
   --thread-id backend-thread --model backend-model >/dev/null
 NOTIFY_JOB="$("$CLI" --db "$DB" register \
   --title "Observed receiver failure" \
@@ -120,13 +120,13 @@ NOTIFY_JOB="$("$CLI" --db "$DB" register \
   --objective "Audit a bounded post-delivery execution result." \
   --exit-criteria "Observation does not mutate workflow state." | awk '{print $1}')"
 NOTIFICATION_OUTPUT="$("$CLI" --db "$DB" notify record "$NOTIFY_JOB" \
-  --role planning --from-agent planner-main --to-agent backend-notified \
+  --role planning --from-agent planner-main --to-agent backend-main \
   --status sent --message-ref host-message)"
 NOTIFICATION_ID="$(sed -n 's/^notification=\([0-9][0-9]*\).*/\1/p' <<<"$NOTIFICATION_OUTPUT")"
 test -n "$NOTIFICATION_ID"
 
 if "$CLI" --db "$DB" notify observe "$NOTIFY_JOB" \
-  --notification "$NOTIFICATION_ID" --role backend --claimed-by backend-notified \
+  --notification "$NOTIFICATION_ID" --role backend --claimed-by backend-main \
   --result execution_failed --reason-class policy_blocked >/dev/null 2>&1; then
   echo "ERROR: role without notification.observe recorded an observation" >&2
   exit 1
@@ -170,14 +170,23 @@ with sqlite3.connect(sys.argv[1]) as con:
     con.execute("drop table notification_observations")
     con.execute("drop table handoff_outcome_crs")
     con.execute("delete from role_permissions where permission = 'notification.observe'")
-    con.execute("delete from schema_migrations where version = 15")
+    if "dispatch_receipt_id" in {row[1] for row in con.execute("pragma table_info(handoff_notifications)")}:
+        con.execute("alter table handoff_notifications drop column dispatch_receipt_id")
+    con.execute("drop table if exists dispatch_events")
+    con.execute("drop table if exists dispatch_scopes")
+    con.execute("drop table if exists dispatch_receipts")
+    con.execute("drop table if exists handoff_cr_body_grants")
+    con.execute("drop table if exists role_executions")
+    con.execute("drop table if exists role_boundaries")
+    con.execute("drop table if exists handoff_write_paths")
+    con.execute("delete from schema_migrations where version in (15, 16, 17, 18, 19, 20)")
 PY
 "$CLI" --db "$LEGACY_DB" migrate \
-  | grep 'schema=14->15 applied=15:outcome_links_and_notification_observations' >/dev/null
+  | grep 'schema=14->20 applied=15:outcome_links_and_notification_observations,16:milestone_shift_boundaries,17:execution_boundary_modes,18:single_agent_role_boundaries,19:delegation_safety_contracts,20:durable_dispatch_receipts' >/dev/null
 "$CLI" --db "$LEGACY_DB" handoff show "$LEGACY_JOB" \
   | grep "outcome_crs:.*$LEGACY_CR.*migration" >/dev/null
 "$CLI" --db "$LEGACY_DB" role permission-list planning \
   | grep $'^planning\tnotification.observe$' >/dev/null
-"$CLI" --db "$LEGACY_DB" migrate --check | grep 'schema=15' >/dev/null
+"$CLI" --db "$LEGACY_DB" migrate --check | grep 'schema=20' >/dev/null
 
 echo "OK RC10 multi-CR outcomes, bounded observations, and schema-14 migration"

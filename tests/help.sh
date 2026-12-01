@@ -26,10 +26,15 @@ grep -- '--source-db SOURCE_DB' "$TMP/migrate-command.txt" >/dev/null
 grep -- '--plan-token PLAN_TOKEN' "$TMP/migrate-command.txt" >/dev/null
 "$CLI" help upgrade preflight | grep 'global maintenance stop' >/dev/null
 
-"$CLI" help guide show | grep '{bootstrap,worker,planner,git,upgrade,changelog}' >/dev/null
+"$CLI" help guide show | grep '{bootstrap,worker,planner,git,upgrade,changelog,dispatch}' >/dev/null
 "$CLI" help workspace check | grep -- '--job JOB_ID' >/dev/null
 "$CLI" help workspace events | grep -- '--limit LIMIT' >/dev/null
 "$CLI" help handoff successors | grep 'without assigning work' >/dev/null
+"$CLI" help register | grep -- '--milestone MILESTONE' >/dev/null
+"$CLI" help milestone create | grep -- '--mode {milestone,hybrid}' >/dev/null
+"$CLI" help milestone create | grep -- '--duration DURATION' >/dev/null
+"$CLI" help milestone close | grep -- '--end-shift {all}' >/dev/null
+"$CLI" help milestone close | grep -- '--check' >/dev/null
 "$CLI" help agent session-set | grep -- '--thread-id THREAD_ID' >/dev/null
 "$CLI" help agent session-set | grep -- '--model MODEL' >/dev/null
 "$CLI" help agent session-end | grep -- '--reason REASON' >/dev/null
@@ -78,3 +83,14 @@ if "$CLI" help unknown-command >/dev/null 2>&1; then
 fi
 
 echo "OK command help"
+
+"$CLI" help role boundary-set | grep -- '--write-path' >/dev/null
+"$CLI" help handoff declare-writes | grep -- '--cr-body' >/dev/null
+"$CLI" help handoff declare-writes | grep -- '--read-only' >/dev/null
+"$CLI" help cr seal | grep -- '--claimed-by' >/dev/null
+"$CLI" help cr resubmit | grep -- '--claimed-by' >/dev/null
+"$CLI" help agent execution-acquire | grep -- '--device-id' >/dev/null
+"$CLI" help cr create-handoff | grep -- '--write-path' >/dev/null
+"$CLI" help | grep -- '--execution-token' >/dev/null
+"$CLI" help dispatch begin | grep -- '--host-state' >/dev/null
+"$CLI" help dispatch record | grep -- '--reconcile' >/dev/null

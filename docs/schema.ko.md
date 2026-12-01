@@ -15,10 +15,17 @@
 - `roles`: 표준 role 정의
 - `role_aliases`: 표준 role로 변환되는 별칭
 - `role_permissions`: role에 부여된 workflow 권한
+- `role_boundaries`: one responsible agent per role and declared write scope
+- `role_executions`: cooperative non-expiring role execution reservation
+- `handoff_write_paths`: explicit handoff write declarations
+- `handoff_cr_body_grants`: revision handoff grants scoped to one CR body
 - `handoff_jobs`: handoff의 기본 작업 record
 - `handoff_outcome_crs`: 완료 결과에 연결된 ordered CR 관계
 - `handoff_evidence_corrections`: 완료 commit 증거의 append-only 정정 이력
 - `handoff_dependencies`: handoff job 사이의 의존성
+- `milestones`: 선택적인 프로젝트 완료 경계
+- `milestone_handoffs`: milestone에 연결된 필수 handoff
+- `milestone_events`: milestone lifecycle 및 연결 감사 로그
 - `workflow_gates`: 미래 또는 수동 해제 workflow stage를 위한 named barrier
 - `gate_owners`: 각 Gate를 해제하거나 이관할 수 있는 role
 - `handoff_gate_dependencies`: handoff job에 연결된 Gate 요구사항
@@ -77,7 +84,11 @@
 13 completion_evidence
 14 notification_recovery
 15 outcome_links_and_notification_observations
-14 notification_recovery
+16 milestone_shift_boundaries
+17 execution_boundary_modes
+18 single_agent_role_boundaries
+19 delegation_safety_contracts
+20 durable_dispatch_receipts
 ```
 
 `baton upgrade preflight`는 실행 파일 교체 전에 인식 가능한 구버전 schema도 검사할 수 있는 읽기 전용 운영 점검입니다. 명시적인 global stop을 요구하고 blocker object ID를 출력합니다. Migration 후에는 `baton migrate --check`로 DB가 현재 binary가 아는 최신 schema version인지 확인합니다.
@@ -206,8 +217,8 @@ Primary key:
 
 Seed 권한:
 
-- `init` 또는 각 권한을 도입한 migration 시 `sm`은 모든 CR 권한, `handoff.cancel`, `handoff.register`, `handoff.evidence_correct`, `notification.observe`, `gate.manage`, `workspace.override`를 받습니다.
-- 신규 프로젝트의 `planning`은 실패 및 blocking 완료 결과 결정에 필요한 CR 심사 권한과 `handoff.cancel`, `handoff.register`, `handoff.evidence_correct`, `notification.observe`를 받습니다.
+- `init` 또는 각 권한을 도입한 migration 시 `sm`은 모든 CR 권한, `handoff.cancel`, `handoff.register`, `handoff.evidence_correct`, `notification.observe`, `milestone.create`, `milestone.close`, `gate.manage`, `workspace.override`를 받습니다.
+- 신규 프로젝트의 `planning`은 실패 및 blocking 완료 결과 결정에 필요한 CR 심사 권한과 `handoff.cancel`, `handoff.register`, `handoff.evidence_correct`, `notification.observe`, `milestone.create`, `milestone.close`를 받습니다.
 - Migration 7은 기존 프로젝트의 등록 동작을 보존하기 위해 이미 존재하는 모든 active role에 `handoff.register`를 부여합니다. SM은 프로젝트 정책 검토 후 이 호환 권한을 철회할 수 있습니다.
 
 알려진 권한:
@@ -224,6 +235,8 @@ handoff.cancel
 handoff.register
 handoff.evidence_correct
 notification.observe
+milestone.create
+milestone.close
 gate.manage
 workspace.override
 ```
@@ -404,6 +417,28 @@ depends_on_job_id=HO-2026-06-02-001
 | `resolved_at` | `text` | 아니오 | 처리 UTC 시각입니다. |
 | `resolution_message` | `text` | 아니오 | 필수 재시도 또는 취소 사유입니다. |
 
+## Milestone 테이블
+
+`milestones`는 선택적인 계획 활동 완료 경계를 저장합니다. Schema v16에서 테이블을 추가했고 schema v17에서 명시적인 실행 mode를 추가했습니다. 동시에 하나의 `open` milestone만 허용하고 완료된 milestone은 감사 이력으로 보존합니다.
+
+| 컬럼 | 타입 | 필수 | 용도 |
+| --- | --- | --- | --- |
+| `milestone_id` | `text primary key` | 예 | `MS-YYYY-MM-DD-NNN` 형식의 안정적인 식별자입니다. |
+| `title` | `text` | 예 | 사람이 읽는 milestone 범위입니다. |
+| `status` | `text` | 예 | `open` 또는 `completed`입니다. |
+| `execution_mode` | `text` | 예 | 프로젝트 hard deadline이 없는 `milestone` 또는 global shift deadline과 milestone 종료를 함께 쓰는 `hybrid`입니다. Schema 16 row는 `milestone`으로 migration됩니다. |
+| `created_by_role` | `text` | 예 | `milestone.create` 권한으로 생성한 role입니다. |
+| `completion_evidence` | `text` | 아니오 | 종료 시 입력한 명시적 계획 활동 완료 evidence입니다. |
+| `completed_by_role` | `text` | 아니오 | `milestone.close` 권한으로 종료한 role입니다. |
+| `created_at` | `text` | 예 | 생성 시각입니다. |
+| `completed_at` | `text` | 아니오 | 완료 시각입니다. |
+
+`milestone_handoffs`는 handoff 하나를 milestone 하나에 연결합니다. `job_id`는 전체 테이블에서 unique이고 모든 연결은 required(`required=1`)이며 양수 `position`을 갖습니다. Migration은 기존 handoff를 자동 연결하지 않습니다.
+
+`milestone_events`는 actor, 상태 전환, message, timestamp와 함께 `created`, `handoff_linked`, `completed`를 기록합니다. `baton-report audit --milestone`으로 읽을 수 있습니다.
+
+`status`, `close --check`, 실제 `close`는 같은 기계적 종료 진단을 사용합니다. 최소 하나의 linked handoff가 필요하고 모든 linked handoff가 `finished`여야 하며, Gate는 `released`, failure review는 resolved, 공식 implementation CR은 `implemented`여야 합니다. Blocking 완료 결과는 연결된 모든 outcome CR이 implemented일 때만 해소됩니다. Hybrid mode는 active finite `all` shift도 요구하므로 global deadline 만료나 명시적 global stop이 먼저면 권한 있는 재시작 또는 연장 전까지 일반 close를 막습니다. 준비 결과는 `READY_FOR_PLANNER_CLOSE`로 표시되며, 권한 있는 planner LLM이 등록된 계획 전체의 완료 여부를 별도로 확인합니다. 성공한 close는 계획 활동 완료와 `all` scope 중지를 같은 transaction에서 기록하지만 사용자 인수나 배포 승인을 기록하지는 않습니다. Shift 만료 자체는 milestone 상태를 변경하지 않습니다.
+
 ## Named Gate 테이블
 
 `workflow_gates`는 실제 predecessor handoff가 생성되기 전에도 사용할 수 있는 안정적인 이름을 저장합니다.
@@ -536,6 +571,8 @@ Wait 동작:
 Claim 동작:
 
 - `claim`은 새 작업 착수 전에 같은 control을 확인합니다.
+- `milestone_handoffs`로 연결된 작업은 미래 deadline이 있는 `all` 또는 target-role shift가 추가로 필요합니다. 해당 경계가 없으면 `next`와 notification 후보에서도 제외됩니다.
+- 연결되지 않은 기존 handoff는 하위 호환을 위해 v16 이전 claim 동작을 유지합니다.
 - `finish`는 shift control을 확인하지 않으므로 이미 claim한 작업은 shift 만료 후에도 완료 보고할 수 있습니다. 단, `cancel_requested` 작업은 거부하며 검토 결과에 따라 `cancel-withdraw`로 `in_progress`를 복구하거나 취소가 확정된 후 claimant가 `cancel-ack`를 사용해야 합니다.
 
 ## `waiter_leases`
@@ -862,7 +899,7 @@ CLI identity 결정 순서:
 1. `--claimed-by`
 2. `BATON_AGENT_ID`
 3. `--agent-id-file` 또는 `BATON_AGENT_ID_FILE`
-4. role name
+4. bound responsible agent, or the role name only while the role is unbound
 
 ## Lifecycle 예
 
@@ -914,3 +951,29 @@ gate release가 released 전환과 eligible job 승격을 transaction으로 처�
 gate cancel이 cancelled 전환과 영향받는 blocked branch만 취소
 gate_events가 모든 소유권 및 lifecycle 결정을 기록
 ```
+
+## Schema 18: single_agent_role_boundaries (0.7.0.dev3)
+
+- `role_boundaries`: role_id PRIMARY KEY/FK, agent_id UNIQUE, scope text, write_paths JSON text, created_at/updated_at. Exactly one responsible identity per bound role and one role per identity. First use binds an unbound role; writable paths default to empty.
+- `role_executions`: role_id PRIMARY KEY/FK, generation, nullable UNIQUE token, device_id/session_id/process_id, acquired_at/released_at. An active token is a non-expiring cooperative reservation; release clears only token and retains generation/runtime metadata. Not an OS process lease or security credential.
+- `handoff_write_paths`: job_id PRIMARY KEY/FK, write_paths JSON text. No historical write grant is inferred. Schema 19 distinguishes missing declarations from explicit empty read-only declarations.
+- Migration rejects conflicting live/routing identities transactionally and preserves all historical workflow/session rows. No automatic merge/deletion. Same DB authority is required for concurrency guarantees.
+
+## Schema 20: durable_dispatch_receipts (0.7.0)
+
+- `dispatch_scopes`: 기본 off인 job/attempt별 opt-in. Sender/receiver identity, local endpoint/session, generation과 감사 reference를 기록한다. PK는 (job_id, attempt)다.
+- `dispatch_receipts`: UUID PK와 unique(job_id, attempt). Prepared/sending/host_accepted/rejected/unknown 상태, 비밀이 아닌 reference/reason, notification_id와 timestamp를 기록한다.
+- `dispatch_events`: 설정·receipt 상태 변경과 actor의 append-only audit. 설정 이벤트는 receipt_id가 null이다.
+- `handoff_notifications.dispatch_receipt_id`: 호환 sent projection을 연결하는 nullable FK. 기존 기록을 삭제하지 않는다.
+- Prepare/begin과 legacy notify 기록은 직렬화한다. Begin은 한 번만 소비하며 자동 재전송·claim·finish·evidence 승인을 하지 않는다.
+- 미확정 receipt는 role 점유 해제·교체·boundary 변경, upgrade/migration apply를 막는다. Reference와 host-state 선언은 인간 승인이나 OS 보안이 아니다.
+- [Dispatch 가이드](dispatch.md)를 참고한다. Migration 1~19는 유지하며 기존 테이블명 충돌은 데이터를 대체하지 않고 거부한다.
+
+## Schema 19: delegation_safety_contracts (0.7.0.dev4)
+
+- `handoff_cr_body_grants`: job_id PK/FK, cr_id NOT NULL/FK. 해당 CR의 본문만 대상으로 하며 managed header·DB·일반 쓰기 경로 권한은 아니다.
+- 새 테이블만 추가한다. 과거 migration 1~18과 workflow 이력은 변경하지 않고 권한을 추론하지 않는다.
+- 선언 행이 없으면 `legacy_undeclared`, 빈 행이면 `read_only`, 별도 CR 권한이 있으면 `cr_body_only`다. 새 revision handoff는 빈 일반 선언과 CR-ID 권한을 갖는다.
+- Claim은 author role, revision link, revision_requested 상태와 현재 active revision ID를 확인한다. resubmit 뒤 기존 claim의 완료 보고는 유지한다.
+- `handoff declare-writes`는 handoff.register 권한, 사유, 명시적인 경로/read-only/현재 CR 본문 선택을 요구하고 audit를 남긴다. open/blocked/failed 계약만 변경할 수 있다. 과거 미선언 작업의 새 claim은 거부한다.
+- Preflight는 메모리 복사본 migration 검사와 non-expiring 점유 검사를 수행한다. active reservation이면 migration apply도 거부한다. token은 preflight에 출력하지 않는다. OS 격리나 독립 DB 사이 중복 실행 차단은 아니다.

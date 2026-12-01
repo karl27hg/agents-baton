@@ -49,7 +49,7 @@ fi
 "$CLI" cr approve "$CR_ID" --role planning --evidence "Retry with a corrected contract." >/dev/null
 "$CLI" retry "$UPSTREAM" --role planning --cr-id "$CR_ID" --reason "Use the corrected contract." >/dev/null
 "$CLI" handoff show "$UPSTREAM" | grep '^status: open$' >/dev/null
-"$CLI" claim "$UPSTREAM" --role backend --claimed-by failure-retry >/dev/null
+"$CLI" claim "$UPSTREAM" --role backend --claimed-by failure-test >/dev/null
 "$CLI" finish "$UPSTREAM" --role backend --evidence "Corrected contract validated." >/dev/null
 "$CLI" handoff show "$DEPENDENT" | grep '^status: open$' >/dev/null
 "$CLI" events "$DEPENDENT" \

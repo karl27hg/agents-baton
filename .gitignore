@@ -11,6 +11,7 @@ dist/
 .baton/project.json
 .baton/agent-id
 .baton/backups/
+.baton/blog/
 .baton/*.sqlite3
 .baton/*.sqlite3-shm
 .baton/*.sqlite3-wal

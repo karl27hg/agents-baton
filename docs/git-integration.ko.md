@@ -10,7 +10,7 @@ Baton control root의 `.baton/` 옆에 `baton.toml`을 만듭니다.
 
 ```toml
 [baton]
-required_version = ">=0.6.0.dev0,<0.7"
+required_version = ">=0.6.0.dev0,<0.8"
 
 [vcs]
 provider = "git"
